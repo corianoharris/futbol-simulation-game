@@ -20,7 +20,9 @@ export const initialState: GameState = {
     homeGoalkeeper: '',
     awayGoalkeeper: '',
     homeSubsUsed: 0,
-    awaySubsUsed: 0
+    awaySubsUsed: 0,
+    kickoffTeam: null,
+    isTossing: false
 };
 
 export const gameReducer = (state: GameState, action: GameDispatchAction): GameState => {
@@ -118,13 +120,25 @@ export const gameReducer = (state: GameState, action: GameDispatchAction): GameS
                     [action.payload.key]: action.payload.count,
                 },
             };
+        case 'START_TOSS':
+            return {
+                ...state,
+                kickoffTeam: action.payload,
+                isTossing: true
+            };
+        case 'END_TOSS':
+            return {
+                ...state,
+                isTossing: false,
+                isPlaying: true
+            };
         case 'RESET_GAME':
+            // Back to the pre-match state; the next kick-off starts with a fresh coin toss
             return {
                 ...initialState,
                 players: state.players,
-                homeGoalkeeper: state.homeGoalkeeper,
-                awayGoalkeeper: state.awayGoalkeeper,
-                isPlaying: true
+                homeGoalkeeper: state.players[0] ?? '',
+                awayGoalkeeper: state.players[26] ?? ''
             };
             // homeSubsUsed / awaySubsUsed intentionally reset to 0 via initialState spread
         default:

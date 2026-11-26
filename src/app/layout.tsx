@@ -1,21 +1,26 @@
 import type { Metadata } from "next";
-import localFont from "next/font/local";
+import { Barlow, Barlow_Condensed, Big_Shoulders } from "next/font/google";
 import "./globals.css";
 
-const geistSans = localFont({
-  src: "./fonts/GeistVF.woff",
-  variable: "--font-geist-sans",
-  weight: "100 900",
+const display = Big_Shoulders({
+  subsets: ["latin"],
+  weight: ["600", "800", "900"],
+  variable: "--font-display",
 });
-const geistMono = localFont({
-  src: "./fonts/GeistMonoVF.woff",
-  variable: "--font-geist-mono",
-  weight: "100 900",
+const body = Barlow({
+  subsets: ["latin"],
+  weight: ["400", "500", "600", "700"],
+  variable: "--font-body",
+});
+const label = Barlow_Condensed({
+  subsets: ["latin"],
+  weight: ["500", "600"],
+  variable: "--font-label",
 });
 
 export const metadata: Metadata = {
-  title: "Futbol Simulation Game",
-  description: "Futbol Simulation Game",
+  title: "Matchday 18 · FLBK vs DOM",
+  description: "A live football match simulation: Fallbrook Athletic vs Dominion City.",
 };
 
 export default function RootLayout({
@@ -25,9 +30,7 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="en">
-      <body
-        className={`${geistSans.variable} ${geistMono.variable} antialiased`}
-      >
+      <body className={`${display.variable} ${body.variable} ${label.variable} antialiased`}>
         {children}
       </body>
     </html>

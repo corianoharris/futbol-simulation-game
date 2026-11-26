@@ -2,7 +2,7 @@ import React from 'react';
 import { render, screen, waitFor, act } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import '@testing-library/jest-dom';
-import SoccerScoreboard from '@/components/SoccerScoreboard';
+import SoccerScoreboard, { TOSS_MS } from '@/components/SoccerScoreboard';
 import * as ScoreDisplayModule from '@/components/ScoreDisplay';
 import * as GameEventsModule from '@/components/GameEvents';
 import * as MatchTimelineModule from '@/components/MatchTimeline';
@@ -82,7 +82,7 @@ describe('SoccerScoreboard', () =>
             render(<SoccerScoreboard />);
         });
 
-        expect(screen.getByText(/Resume/i)).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Kick off' })).toBeInTheDocument();
         expect(mockScoreDisplay).toHaveBeenCalled();
         expect(mockGameEvents).toHaveBeenCalled();
         expect(mockMatchTimeline).toHaveBeenCalled();
@@ -118,8 +118,9 @@ describe('SoccerScoreboard', () =>
             expect(calls[calls.length - 1][0].state.players).toHaveLength(2);
         });
 
-        // Start game
-        await user.click(screen.getByText(/Resume/i));
+        // Start game: coin toss runs first, then play begins
+        await user.click(screen.getByRole('button', { name: 'Kick off' }));
+        act(() => { jest.advanceTimersByTime(TOSS_MS); });
         mockScoreDisplay.mockClear();
 
         // Advance 46 ticks: ticks 0-44 move gameTime from 0→45,

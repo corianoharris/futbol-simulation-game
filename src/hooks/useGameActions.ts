@@ -1,5 +1,10 @@
 import { useCallback } from 'react';
-import { GameState, GameAction, GameDispatchAction } from '../types/game';
+import { GameState, GameAction, GameDispatchAction, AltercationCard } from '../types/game';
+
+/** Chance that a foul boils over into an altercation (roughly one every 3–4 matches). */
+const ALTERCATION_CHANCE = 0.1;
+import { rosterFor } from '../utils/gameUtils';
+import { buildLineup } from '../utils/lineup';
 
 export const useGameActions = (
     state: GameState,
@@ -28,11 +33,24 @@ export const useGameActions = (
 
         const type = actionTypes[typeIndex];
         const team = Math.random() > state.possessionHome / 100 ? 'away' : 'home';
-        const designatedGK = team === 'home' ? state.homeGoalkeeper : state.awayGoalkeeper;
-        const goalkeeper = designatedGK || state.players[Math.floor(Math.random() * state.players.length)];
-        const player = type === 'save'
-            ? goalkeeper
-            : state.players[Math.floor(Math.random() * state.players.length)];
+        const lineup = buildLineup(state.players, state.actions, team);
+        const squad = rosterFor(state.players, team);
+        const goalkeeper = lineup.goalkeeper || squad[0];
+        const subsUsed = team === 'home' ? state.homeSubsUsed : state.awaySubsUsed;
+        const canSub = subsUsed < 5 && lineup.bench.length > 0;
+        const pickFrom = (list: string[]) => list[Math.floor(Math.random() * list.length)];
+
+        // Only players on the pitch take part
+        const outfield = lineup.onPitch.filter(p => p !== goalkeeper);
+        const pool = outfield.length > 0 ? outfield : (lineup.onPitch.length > 0 ? lineup.onPitch : squad);
+
+        // A substitution needs a free sub and someone on the bench
+        if (type === 'substitution' && !canSub) return;
+
+        // Keepers make saves, and can occasionally be injured or sent off
+        const keeperInvolved = type === 'save'
+            || ((type === 'injury' || type === 'red_card') && Math.random() < 0.1);
+        const player = keeperInvolved ? goalkeeper : pickFrom(pool);
 
         const action: GameAction = {
             id: Math.random().toString(36).substr(2, 9),
@@ -42,8 +60,15 @@ export const useGameActions = (
             minute: state.gameTime
         };
 
+        const setKeeper = (newGK: string | undefined) => {
+            if (!newGK) return;
+            action.newGoalkeeper = newGK;
+            dispatch({ type: 'SET_GOALKEEPER', payload: { team, player: newGK } });
+        };
+
         if (type === 'substitution') {
-            action.replacementPlayer = state.players[Math.floor(Math.random() * state.players.length)];
+            action.replacementPlayer = pickFrom(lineup.bench);
+            dispatch({ type: 'UPDATE_SUBS_USED', payload: { team } });
         }
 
         // Yellow card: track per player per team; 2nd yellow = sending off
@@ -58,53 +83,20 @@ export const useGameActions = (
 
         if (type === 'red_card') {
             dispatch({ type: 'UPDATE_PLAYER_COUNT', payload: { team } });
-            if (player === goalkeeper) {
-                // GK sent off — positional switch to a field player, no sub slot used
-                const fieldPlayers = state.players.filter(p => p !== goalkeeper);
-                const emergencyGK = fieldPlayers[Math.floor(Math.random() * fieldPlayers.length)];
-                if (emergencyGK) {
-                    action.replacementPlayer = emergencyGK;
-                    dispatch({ type: 'SET_GOALKEEPER', payload: { team, player: emergencyGK } });
-                }
-            }
+            // Keeper sent off: an outfield player goes in goal, no sub used
+            if (player === goalkeeper) setKeeper(pickFrom(outfield));
         }
 
         if (type === 'injury') {
-            const subsUsed = team === 'home' ? state.homeSubsUsed : state.awaySubsUsed;
-
-            if (player === goalkeeper) {
-                if (subsUsed < 5) {
-                    // GK injured, sub available — replace GK, count unchanged
-                    const fieldPlayers = state.players.filter(p => p !== goalkeeper);
-                    const newGK = fieldPlayers[Math.floor(Math.random() * fieldPlayers.length)];
-                    if (newGK) {
-                        action.replacementPlayer = newGK;
-                        dispatch({ type: 'SET_GOALKEEPER', payload: { team, player: newGK } });
-                        dispatch({ type: 'UPDATE_SUBS_USED', payload: { team } });
-                    }
-                } else {
-                    // GK injured, no subs left — field player becomes emergency GK, count drops
-                    dispatch({ type: 'UPDATE_PLAYER_COUNT', payload: { team } });
-                    const fieldPlayers = state.players.filter(p => p !== goalkeeper);
-                    const emergencyGK = fieldPlayers[Math.floor(Math.random() * fieldPlayers.length)];
-                    if (emergencyGK) {
-                        action.replacementPlayer = emergencyGK;
-                        dispatch({ type: 'SET_GOALKEEPER', payload: { team, player: emergencyGK } });
-                    }
-                }
+            if (canSub) {
+                // Sub available: someone comes off the bench, count unchanged
+                action.replacementPlayer = pickFrom(lineup.bench);
+                dispatch({ type: 'UPDATE_SUBS_USED', payload: { team } });
+                if (player === goalkeeper) setKeeper(action.replacementPlayer);
             } else {
-                if (subsUsed < 5) {
-                    // Regular player injured, sub available — substitute in, count unchanged
-                    const others = state.players.filter(p => p !== player);
-                    const sub = others[Math.floor(Math.random() * others.length)];
-                    if (sub) {
-                        action.replacementPlayer = sub;
-                        dispatch({ type: 'UPDATE_SUBS_USED', payload: { team } });
-                    }
-                } else {
-                    // No subs left — player leaves, count drops
-                    dispatch({ type: 'UPDATE_PLAYER_COUNT', payload: { team } });
-                }
+                // No subs left: the team plays on a player short
+                dispatch({ type: 'UPDATE_PLAYER_COUNT', payload: { team } });
+                if (player === goalkeeper) setKeeper(pickFrom(outfield));
             }
         }
 
@@ -146,6 +138,50 @@ export const useGameActions = (
         dispatch({ type: 'ADD_ACTION', payload: action });
         dispatch({ type: 'SET_RECENT_ACTION', payload: action });
         setTimeout(() => dispatch({ type: 'SET_RECENT_ACTION', payload: null }), 3000);
+
+        // Now and then a foul boils over and players from both sides square up
+        if (type === 'foul' && Math.random() < ALTERCATION_CHANCE) {
+            const other = team === 'home' ? 'away' : 'home';
+            const otherLineup = buildLineup(state.players, state.actions, other);
+            const victim = pickFrom(otherLineup.onPitch.filter(p => p !== otherLineup.goalkeeper));
+            if (victim) {
+                // Either side can start it
+                const [instTeam, instigator, oppTeam, opponent] = Math.random() < 0.5
+                    ? [team, player, other, victim] as const
+                    : [other, victim, team, player] as const;
+                const yellow = (t: 'home' | 'away', p: string): AltercationCard => ({ team: t, player: p, card: 'yellow' });
+                const roll = Math.random();
+                const cards: AltercationCard[] =
+                    roll < 0.55 ? [yellow(instTeam, instigator), yellow(oppTeam, opponent)] :      // both booked
+                    roll < 0.8 ? [yellow(instTeam, instigator)] :                                  // instigator booked
+                    roll < 0.92 ? [] :                                                             // calmed down
+                    [{ team: instTeam, player: instigator, card: 'red' }, yellow(oppTeam, opponent)]; // instigator sent off
+
+                for (const c of cards) {
+                    if (c.card === 'yellow') {
+                        const key = `${c.team}:${c.player}`;
+                        const prev = state.playerYellowCards[key] || 0;
+                        dispatch({ type: 'UPDATE_YELLOW_CARDS', payload: { key, count: prev + 1 } });
+                        if (prev >= 1) dispatch({ type: 'UPDATE_PLAYER_COUNT', payload: { team: c.team } });
+                    } else {
+                        dispatch({ type: 'UPDATE_PLAYER_COUNT', payload: { team: c.team } });
+                    }
+                }
+
+                const clash: GameAction = {
+                    id: Math.random().toString(36).substr(2, 9),
+                    type: 'altercation',
+                    team: instTeam,
+                    player: instigator,
+                    opponent,
+                    minute: state.gameTime,
+                    cards,
+                };
+                dispatch({ type: 'UPDATE_ADDED_TIME', payload: Math.min(5, state.addedTime + 1) });
+                dispatch({ type: 'ADD_ACTION', payload: clash });
+                dispatch({ type: 'SET_RECENT_ACTION', payload: clash });
+            }
+        }
     }, [state, dispatch]);
 
     return { generateGameAction };

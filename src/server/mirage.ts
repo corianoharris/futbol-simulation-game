@@ -1,18 +1,19 @@
 import { createServer } from 'miragejs';
 
 const flbkRoster = [
-    'Casillas',        // GK — index 0
-    'Messi',
-    'Coriano Harris',
-    'Mike Foisy',
-    'Ronaldinho',
-    'Zidane',
-    'Pelé',
-    'Beckham',
-    'Figo',
-    'Robben',
-    'Ribéry',
-    'Özil',
+    // Starting XI in formation order (4-1-2-1-2 diamond); shirt number = position + 1
+    'Casillas',          // #1 GK
+    'Robben',            // #2 RB
+    'Zidane',            // #3 RCB
+    'Mike Foisy',        // #4 LCB
+    'Ronaldinho',        // #5 LB
+    'Coriano Harris',    // #6 DM (defensive centre mid)
+    'Pelé',              // #7 RCM
+    'Beckham',           // #8 LCM
+    'Figo',              // #9 ST
+    'Messi',             // #10 CAM (attacking centre mid)
+    'Ribéry',            // #11 ST
+    'Özil',              // Bench
     'Sneijder',
     'Xavi',
     'Iniesta',

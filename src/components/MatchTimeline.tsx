@@ -1,89 +1,91 @@
-import React from 'react';
-import { motion } from 'framer-motion';
+import React, { useMemo } from 'react';
 import { GameState } from '../types/game';
+import { EventKind, buildCommentary, getMatchStatus } from '../utils/gameUtils';
 
 type MatchTimelineProps = {
     state: GameState;
 };
 
-const MatchTimeline: React.FC<MatchTimelineProps> = ({ state }) => {
-    const progress = Math.min((state.gameTime / 90) * 100, 100);
+const W = 960, LEFT = 34, RIGHT = 12, MID = 75, MAX_MIN = 96;
+const x = (m: number) => LEFT + (W - LEFT - RIGHT) * Math.min(m, MAX_MIN) / MAX_MIN;
+const TICKS = [0, 15, 30, 45, 60, 75, 90];
+// Draw quiet marks first so goals and cards sit on top
+const ORDER: EventKind[] = ['poss', 'foul', 'offside', 'corner', 'sub', 'injury', 'shot', 'save', 'altercation', 'yellow', 'red', 'goal'];
 
-    const goals = state.actions.filter(
-        a => a.type === 'goal' || (a.type === 'penalty' && a.subAction === 'scored')
+/** Match flow strip: 0–90' with FLBK events above the line and DOM below. */
+const MatchTimeline: React.FC<MatchTimelineProps> = ({ state }) => {
+    const status = getMatchStatus(state);
+    const lines = useMemo(
+        () => buildCommentary(state.actions).sort((a, b) => ORDER.indexOf(a.kind) - ORDER.indexOf(b.kind)),
+        [state.actions]
     );
+    const now = status === 'ft' ? MAX_MIN : state.isHalftime ? 45 : state.gameTime;
 
     return (
-        <div>
-            {/* Period labels */}
-            <div className="flex justify-between text-[10px] text-gray-700 uppercase tracking-widest mb-2 font-medium">
-                <span>KO</span>
-                <span className={state.isHalftime ? 'text-yellow-500' : ''}>HT</span>
-                <span className={state.isGameOver ? 'text-white/50' : ''}>
-                    FT{state.addedTime > 0 ? ` +${state.addedTime}` : ''}
-                </span>
-            </div>
-
-            {/* Progress bar */}
-            <div className="relative h-1.5 bg-white/[0.06] rounded-full overflow-visible">
-                <motion.div
-                    className="absolute top-0 left-0 h-full rounded-full"
-                    style={{ background: 'linear-gradient(90deg, #f59e0b 0%, #fbbf24 50%, #34d399 100%)' }}
-                    animate={{ width: `${progress}%` }}
-                    transition={{ duration: 0.5 }}
-                />
-                {/* HT divider */}
-                <div className="absolute top-1/2 -translate-y-1/2 w-px h-3 bg-white/20" style={{ left: '50%' }} />
-            </div>
-
-            {/* Goal markers */}
-            {goals.length > 0 && (
-                <div className="relative h-6 mt-1">
-                    {goals.map(g => {
-                        const pct = Math.min((g.minute / 90) * 100, 99);
-                        const isHome = g.team === 'home';
-                        return (
-                            <div
-                                key={g.id}
-                                className="absolute group"
-                                style={{ left: `${pct}%` }}
-                            >
-                                {/* Visual marker */}
-                                <div className={`w-1 h-3 rounded-sm mt-1.5 ${isHome ? 'bg-amber-400' : 'bg-blue-400'}`} />
-
-                                {/* Expanded hit area so hover is easy to trigger */}
-                                <div className="absolute inset-0 -mx-2 -my-1 cursor-default" />
-
-                                {/* Tooltip */}
-                                <div
-                                    className="absolute bottom-full left-1/2 -translate-x-1/2 mb-2
-                                        hidden group-hover:block z-20 pointer-events-none
-                                        text-[10px] font-medium whitespace-nowrap px-2 py-1 rounded-lg
-                                        border"
-                                    style={{
-                                        background: '#0d1117',
-                                        borderColor: isHome ? 'rgba(245,158,11,0.3)' : 'rgba(96,165,250,0.3)',
-                                        color: isHome ? 'rgba(245,158,11,0.9)' : 'rgba(96,165,250,0.9)',
-                                    }}
-                                >
-                                    ⚽ {g.player} {g.minute}&apos;
-                                </div>
-                            </div>
-                        );
-                    })}
+        <div className="flow">
+            <div className="flow-head">
+                <span className="label">Match flow · FLBK above, DOM below</span>
+                <div className="legend">
+                    <span><i className="g g-goal" />Goal</span>
+                    <span><i className="g g-yellow" />Booking</span>
+                    <span><i className="g g-red" />Sending off</span>
+                    <span><i className="g g-dot" />Shot</span>
                 </div>
-            )}
+            </div>
+            <div className="flow-scroll">
+                <svg viewBox={`0 0 ${W} 150`} role="img" aria-label="Timeline of match events by minute">
+                    <rect x={LEFT} y={MID - 56} width={Math.max(0, x(now) - LEFT)} height="112" fill="var(--line)" opacity=".45" />
+                    <line x1={LEFT} x2={W - RIGHT} y1={MID} y2={MID} stroke="var(--muted)" strokeWidth="1" />
+                    {TICKS.map(m => (
+                        <g key={m}>
+                            <line x1={x(m)} x2={x(m)} y1={MID - 56} y2={MID + 56} stroke="var(--line)" strokeWidth={m === 45 || m === 90 ? 2 : 1} />
+                            <text x={x(m)} y={MID + 70} textAnchor="middle" fontFamily="var(--f-label)" fontSize="12" fontWeight="600" fill="var(--muted)">
+                                {m === 45 ? 'HT' : `${m}'`}
+                            </text>
+                        </g>
+                    ))}
+                    <text x="2" y={MID - 36} fontFamily="var(--f-label)" fontSize="12" fontWeight="700" fill="var(--home)">FLBK</text>
+                    <text x="2" y={MID + 44} fontFamily="var(--f-label)" fontSize="12" fontWeight="700" fill="var(--away)">DOM</text>
 
-            {/* Halftime active pulse */}
-            {state.isHalftime && (
-                <motion.div
-                    className="mt-2 text-center text-[10px] text-yellow-500 tracking-widest uppercase font-semibold"
-                    animate={{ opacity: [0.5, 1, 0.5] }}
-                    transition={{ duration: 1.2, repeat: Infinity }}
-                >
-                    Half Time Interval
-                </motion.div>
-            )}
+                    {lines.map(l => {
+                        const up = l.team === 'home';
+                        const dir = up ? -1 : 1;
+                        const cx = x(l.minute);
+                        const color = `var(--${l.team})`;
+                        if (l.kind === 'goal') {
+                            return (
+                                <g key={l.id}>
+                                    <line x1={cx} x2={cx} y1={MID} y2={MID + dir * 44} stroke={color} strokeWidth="3" />
+                                    <circle cx={cx} cy={MID + dir * 48} r="7" fill="var(--paper)" stroke={color} strokeWidth="3" />
+                                </g>
+                            );
+                        }
+                        if (l.kind === 'yellow' || l.kind === 'red') {
+                            return <rect key={l.id} x={cx - 3.5} y={up ? MID - 30 : MID + 18} width="7" height="12" rx="1" fill={`var(--${l.kind})`} />;
+                        }
+                        if (l.kind === 'altercation') {
+                            // Red cross on the line, plus any cards on each side
+                            return (
+                                <g key={l.id}>
+                                    <path d={`M${cx - 5} ${MID - 5} L${cx + 5} ${MID + 5} M${cx + 5} ${MID - 5} L${cx - 5} ${MID + 5}`} stroke="var(--red)" strokeWidth="2.5" />
+                                    {(l.cards ?? []).map((c, i) => (
+                                        <rect key={i} x={cx - 3.5 + (i ? 5 : -5)} y={c.team === 'home' ? MID - 30 : MID + 18} width="7" height="12" rx="1"
+                                            fill={c.red || c.secondYellow ? 'var(--red)' : 'var(--yellow)'} />
+                                    ))}
+                                </g>
+                            );
+                        }
+                        if (l.kind === 'shot' || l.kind === 'save') {
+                            return <line key={l.id} x1={cx} x2={cx} y1={MID} y2={MID + dir * 12} stroke={color} strokeWidth="2" />;
+                        }
+                        return <circle key={l.id} cx={cx} cy={MID + dir * 5} r="2" fill={color} opacity=".55" />;
+                    })}
+
+                    {(status === 'live' || status === 'paused' || status === 'ht') && (
+                        <line x1={x(now)} x2={x(now)} y1={MID - 58} y2={MID + 58} stroke="var(--red)" strokeWidth="2" />
+                    )}
+                </svg>
+            </div>
         </div>
     );
 };

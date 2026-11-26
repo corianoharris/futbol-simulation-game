@@ -1,24 +1,32 @@
 // src/components/SoccerScoreboard.tsx
-import React, { useReducer, useEffect, Suspense, useState } from 'react';
+import React, { useReducer, useEffect, useState } from 'react';
 import { initializeMirageServer } from '../server/mirage';
 import { gameReducer, initialState } from '@/store/GameReducer';
 import { useGameActions } from '../hooks/useGameActions';
+import { STATUS_LABEL, getMatchStatus } from '@/utils/gameUtils';
 import ScoreDisplay from '@/components/ScoreDisplay';
 import GameEvents from '@/components/GameEvents';
-import MatchTimeline  from '@/components/MatchTimeline';
-import RecentAction  from '@/components/RecentAction';
-
-// Lazy load GameModals
-const GameModals = React.lazy(() => import('./GameModals'));
+import MatchTimeline from '@/components/MatchTimeline';
+import Pitch from '@/components/Pitch';
+import MatchStats from '@/components/MatchStats';
 
 // Initialize Mirage server
 initializeMirageServer();
 
+/** Simulated match minutes per real second. */
+const SPEEDS = [1, 3, 8, 20] as const;
+
+/** How long the coin toss runs before kick-off, in ms. */
+export const TOSS_MS = 1800;
+
+/** Fair coin: which side wins the toss. */
+const flipCoin = (): 'home' | 'away' => (Math.random() < 0.5 ? 'home' : 'away');
+
 const SoccerScoreboard = () => {
-    const [showGameOverModal, setShowGameOverModal] = useState(false);
-    
     const [state, dispatch] = useReducer(gameReducer, initialState);
+    const [speed, setSpeed] = useState<number>(1);
     const { generateGameAction } = useGameActions(state, dispatch);
+    const status = getMatchStatus(state);
 
     // Fetch players on mount
     useEffect(() => {
@@ -28,21 +36,21 @@ const SoccerScoreboard = () => {
             .catch(() => dispatch({ type: 'SET_PLAYERS', payload: [] }));
     }, []);
 
-    // Game timer effect
+    // Game timer effect: one tick = one match minute
     useEffect(() => {
         let interval: NodeJS.Timeout;
 
         if (state.isPlaying && !state.isHalftime) {
             interval = setInterval(() => {
                 const currentTime = state.gameTime;
-                
+
                 if (currentTime === 45) {
                     dispatch({ type: 'SET_HALFTIME', payload: true });
                     dispatch({ type: 'SET_PLAYING', payload: false });
                     dispatch({ type: 'UPDATE_TIME', payload: currentTime + 1 });
                     return;
                 }
-                
+
                 if (currentTime === 90) {
                     if (state.addedTime > 0) {
                         dispatch({ type: 'UPDATE_ADDED_TIME', payload: state.addedTime - 1 });
@@ -53,169 +61,106 @@ const SoccerScoreboard = () => {
                     dispatch({ type: 'SET_GAME_OVER', payload: true });
                     return;
                 }
-                
+
                 if (Math.random() < 0.3) generateGameAction();
                 dispatch({ type: 'UPDATE_TIME', payload: currentTime + 1 });
-            }, 1000);
+            }, 1000 / speed);
         }
 
         return () => clearInterval(interval);
-    }, [state.isPlaying, state.isHalftime, state.gameTime, state.addedTime, generateGameAction]);
+    }, [state.isPlaying, state.isHalftime, state.gameTime, state.addedTime, generateGameAction, speed]);
 
-    // Halftime effect
+    // Half-time break, then the second half starts at 46'
     useEffect(() => {
         if (state.isHalftime) {
-            dispatch({ type: 'SET_HALFTIME_MODAL', payload: true });
-
-            const modalTimer = setTimeout(() => {
-                dispatch({ type: 'SET_HALFTIME_MODAL', payload: false });
-            }, 2500);
-
             const gameTimer = setTimeout(() => {
                 dispatch({ type: 'SET_HALFTIME', payload: false });
                 dispatch({ type: 'SET_PLAYING', payload: true });
                 dispatch({ type: 'UPDATE_TIME', payload: 46 });
             }, 3000);
 
-            return () => {
-                clearTimeout(modalTimer);
-                clearTimeout(gameTimer);
-            };
+            return () => clearTimeout(gameTimer);
         }
     }, [state.isHalftime]);
 
-    // Game over effect
+    // Coin toss: show the flip, then kick off
+    useEffect(() => {
+        if (!state.isTossing) return;
+        const t = setTimeout(() => dispatch({ type: 'END_TOSS' }), TOSS_MS);
+        return () => clearTimeout(t);
+    }, [state.isTossing]);
+
+    // Full time: briefly flash the winning side
     useEffect(() => {
         if (state.isGameOver) {
             const winner = state.homeScore > state.awayScore ? 'home' :
                 state.awayScore > state.homeScore ? 'away' : 'both';
             dispatch({ type: 'SET_FLASH_WINNER', payload: winner });
-            setShowGameOverModal(true);
-
-            // Hide modal after 5 seconds
-            const modalTimer = setTimeout(() => {
-                setShowGameOverModal(false);
-            }, 5000);
 
             const flashTimer = setTimeout(() => {
                 dispatch({ type: 'SET_FLASH_WINNER', payload: null });
             }, 3000);
 
-            return () => {
-                clearTimeout(modalTimer);
-                clearTimeout(flashTimer);
-            };
+            return () => clearTimeout(flashTimer);
         }
     }, [state.isGameOver, state.homeScore, state.awayScore]);
 
+    const startWithToss = () => {
+        dispatch({ type: 'START_TOSS', payload: flipCoin() });
+    };
+
     const restart = () => {
         dispatch({ type: 'RESET_GAME' });
+        startWithToss();
     };
 
     const togglePause = () => {
         dispatch({ type: 'SET_PLAYING', payload: !state.isPlaying });
     };
 
+    const primary =
+        status === 'ft' ? { label: 'Rematch', onClick: restart, disabled: false } :
+        status === 'pre' ? { label: 'Kick off', onClick: startWithToss, disabled: false } :
+        status === 'toss' ? { label: 'Coin toss…', onClick: startWithToss, disabled: true } :
+        status === 'ht' ? { label: 'Half-time', onClick: togglePause, disabled: true } :
+        { label: state.isPlaying ? 'Pause' : 'Resume', onClick: togglePause, disabled: false };
+
     return (
-        <div className="w-full space-y-3">
-
-            {/* ── Main scoreboard card ── */}
-            <div
-                className="rounded-2xl overflow-hidden border"
-                style={{
-                    background: 'linear-gradient(160deg, #0d1117 0%, #111827 100%)',
-                    borderColor: 'rgba(255,255,255,0.07)',
-                    boxShadow: '0 32px 80px rgba(0,0,0,0.6)',
-                }}
-            >
-                <div className="px-6 py-8">
-                    <ScoreDisplay state={state} />
+        <div className="match">
+            <div className="bar">
+                <div className="bar-meta">
+                    <span className="label">League · Matchday 18</span>
+                    <span className="status" data-status={status} data-testid="match-status">
+                        {STATUS_LABEL[status]}
+                    </span>
                 </div>
-            </div>
-
-            {/* ── Recent action ── */}
-            <RecentAction state={state} />
-
-            {/* ── Events columns ── */}
-            <div className="grid grid-cols-2 gap-3">
-                <div
-                    className="rounded-2xl overflow-hidden border"
-                    style={{ background: '#0d1117', borderColor: 'rgba(255,255,255,0.07)' }}
-                >
-                    <div
-                        className="flex items-center gap-2 px-4 py-2.5 border-b"
-                        style={{ borderColor: 'rgba(255,255,255,0.05)', background: 'rgba(255,255,255,0.02)' }}
-                    >
-                        <span className="w-1.5 h-1.5 rounded-full bg-amber-500 flex-shrink-0" />
-                        <span className="text-[10px] tracking-[0.2em] text-gray-600 uppercase font-medium">FLBK Events</span>
-                    </div>
-                    <div className="p-3">
-                        <GameEvents state={state} side="home" />
-                    </div>
-                </div>
-
-                <div
-                    className="rounded-2xl overflow-hidden border"
-                    style={{ background: '#0d1117', borderColor: 'rgba(255,255,255,0.07)' }}
-                >
-                    <div
-                        className="flex items-center justify-end gap-2 px-4 py-2.5 border-b"
-                        style={{ borderColor: 'rgba(255,255,255,0.05)', background: 'rgba(255,255,255,0.02)' }}
-                    >
-                        <span className="text-[10px] tracking-[0.2em] text-gray-600 uppercase font-medium">DOM Events</span>
-                        <span className="w-1.5 h-1.5 rounded-full bg-blue-500 flex-shrink-0" />
-                    </div>
-                    <div className="p-3">
-                        <GameEvents state={state} side="away" />
-                    </div>
-                </div>
-            </div>
-
-            {/* ── Timeline ── */}
-            <div
-                className="rounded-2xl border px-5 py-4"
-                style={{ background: '#0d1117', borderColor: 'rgba(255,255,255,0.07)' }}
-            >
-                <div className="text-[10px] tracking-[0.25em] text-gray-600 uppercase font-medium mb-3">
-                    Match Progress
-                </div>
-                <MatchTimeline state={state} />
-            </div>
-
-            {/* ── Controls ── */}
-            <div className="flex justify-center pt-1">
-                {state.isGameOver ? (
-                    <button
-                        onClick={restart}
-                        className="text-gray-400 hover:text-white text-xs font-semibold py-2.5 px-6 rounded-full
-                            border transition-all duration-200 tracking-widest uppercase"
-                        style={{ borderColor: 'rgba(255,255,255,0.1)', background: 'rgba(255,255,255,0.04)' }}
-                        onMouseEnter={e => (e.currentTarget.style.borderColor = 'rgba(255,255,255,0.2)')}
-                        onMouseLeave={e => (e.currentTarget.style.borderColor = 'rgba(255,255,255,0.1)')}
-                    >
-                        ⚽ New Match
+                <div className="controls">
+                    <button className="btn btn-primary" onClick={primary.onClick} disabled={primary.disabled}>
+                        {primary.label}
                     </button>
-                ) : !state.isHalftime && (
-                    <button
-                        onClick={togglePause}
-                        className="text-gray-400 hover:text-white text-xs font-semibold py-2.5 px-6 rounded-full
-                            border transition-all duration-200 tracking-widest uppercase"
-                        style={{ borderColor: 'rgba(255,255,255,0.1)', background: 'rgba(255,255,255,0.04)' }}
-                        onMouseEnter={e => (e.currentTarget.style.borderColor = 'rgba(255,255,255,0.2)')}
-                        onMouseLeave={e => (e.currentTarget.style.borderColor = 'rgba(255,255,255,0.1)')}
-                    >
-                        {state.isPlaying ? '⏸ Pause' : '▶ Resume'}
-                    </button>
-                )}
+                    <div className="seg" role="group" aria-label="Simulation speed">
+                        {SPEEDS.map(s => (
+                            <button key={s} aria-pressed={speed === s} onClick={() => setSpeed(s)}
+                                aria-label={`${s} match minute${s === 1 ? '' : 's'} per second`}>
+                                {s}×
+                            </button>
+                        ))}
+                    </div>
+                    <button className="btn" onClick={restart} disabled={status === 'toss'}>New match</button>
+                </div>
             </div>
 
-            {/* ── Modals ── */}
-            <Suspense fallback={null}>
-                {(state.showHalftimeModal || (state.isGameOver && showGameOverModal)) && (
-                    <GameModals state={state} />
-                )}
-            </Suspense>
-
+            <ScoreDisplay state={state} />
+            <div className="main">
+                <div className="stage">
+                    <Pitch state={state} />
+                    <MatchTimeline state={state} />
+                </div>
+                <aside className="rail">
+                    <MatchStats state={state} />
+                    <GameEvents state={state} />
+                </aside>
+            </div>
         </div>
     );
 };

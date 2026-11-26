@@ -1,60 +1,80 @@
-import React from 'react';
-import { motion } from 'framer-motion';
+import React, { useMemo } from 'react';
 import { GameState } from '../types/game';
-import { getActionEmoji, formatActionType, formatGameActionMinute } from '../utils/gameUtils';
+import { EventKind, TEAMS, buildCommentary, isGoal, otherSide, Side } from '../utils/gameUtils';
 
 type GameEventsProps = {
     state: GameState;
-    side: 'home' | 'away';
 };
 
-const GameEvents: React.FC<GameEventsProps> = ({ state, side }) => {
-    const isHome = side === 'home';
-    const events = state.actions.filter(a => a.team === side).slice().reverse();
+const GLYPH: Record<EventKind, string> = {
+    goal: 'g-goal', yellow: 'g-yellow', red: 'g-red', shot: 'g-dot', save: 'g-dot', sub: 'g-sub',
+    injury: 'g-sub', corner: 'g-flag', foul: 'g-dot', offside: 'g-flag', poss: 'g-dot', altercation: 'g-clash',
+};
+
+type FeedItem =
+    | { kind: 'event'; id: string; minute: number; team: Side; event: EventKind; text: string }
+    | { kind: 'system'; id: string; minute: number | null; text: string };
+
+/** Commentary feed, newest first, with kick-off, half-time and full-time lines. */
+const GameEvents: React.FC<GameEventsProps> = ({ state }) => {
+    const items = useMemo(() => {
+        const lines = buildCommentary(state.actions);
+        const firstHalf = lines.filter(l => l.minute <= 45);
+        const secondHalf = lines.filter(l => l.minute > 45);
+        const toItem = (l: (typeof lines)[number]): FeedItem =>
+            ({ kind: 'event', id: l.id, minute: l.minute, team: l.team, event: l.kind, text: l.text });
+
+        const out: FeedItem[] = [];
+        const k = state.kickoffTeam;
+        if (k) out.push({ kind: 'system', id: 'ko', minute: null, text: `${TEAMS[k].name} win the toss and get us underway.` });
+        out.push(...firstHalf.map(toItem));
+
+        const reachedHalftime = state.isHalftime || state.gameTime > 45 || secondHalf.length > 0;
+        if (reachedHalftime) {
+            const firstHalfGoals = state.actions.filter(a => a.minute <= 45 && isGoal(a));
+            const h = firstHalfGoals.filter(a => a.team === 'home').length;
+            const a = firstHalfGoals.filter(a => a.team === 'away').length;
+            out.push({ kind: 'system', id: 'ht', minute: 45, text: `Half-time: FLBK ${h}–${a} DOM.` });
+        }
+        if (state.gameTime > 45 && !state.isHalftime) {
+            const second = k ? otherSide(k) : 'away';
+            out.push({ kind: 'system', id: 'sh', minute: 46, text: `Second half underway. ${TEAMS[second].code} kick off.` });
+        }
+        out.push(...secondHalf.map(toItem));
+        if (state.isGameOver) {
+            out.push({ kind: 'system', id: 'ft', minute: 90, text: `Full-time: FLBK ${state.homeScore}–${state.awayScore} DOM.` });
+        }
+        return out.reverse();
+    }, [state.actions, state.gameTime, state.isHalftime, state.kickoffTeam, state.isGameOver, state.homeScore, state.awayScore]);
+
+    const count = state.actions.length;
 
     return (
-        <div className="space-y-1.5 max-h-48 overflow-y-auto">
-            {events.length === 0 && (
-                <p className="text-gray-700 text-[11px] text-center py-5 tracking-widest uppercase">
-                    No events yet
-                </p>
-            )}
-            {events.map((action) => (
-                <motion.div
-                    key={action.id}
-                    initial={{ opacity: 0, x: isHome ? -10 : 10 }}
-                    animate={{ opacity: 1, x: 0 }}
-                    transition={{ duration: 0.25 }}
-                    className={`flex items-center gap-2 px-2.5 py-2 rounded-lg bg-white/[0.03] border border-white/[0.05] ${
-                        isHome ? '' : 'flex-row-reverse'
-                    }`}
-                >
-                    <span className="text-sm flex-shrink-0 leading-none">{getActionEmoji(action.type)}</span>
-
-                    <div className={`flex-1 min-w-0 ${isHome ? 'text-left' : 'text-right'}`}>
-                        <span className="text-white text-[11px] font-semibold truncate block leading-tight">
-                            {action.player}
+        <section className="comm">
+            <div className="sec-h">
+                <h2>Commentary</h2>
+                <span className="label">{count} event{count === 1 ? '' : 's'}</span>
+            </div>
+            <ul className="feed">
+                {items.length === 0 && <li><span className="empty">Press Kick off to start the match.</span></li>}
+                {items.map(item => item.kind === 'event' ? (
+                    <li key={item.id} className={item.event === 'goal' ? 'is-goal' : undefined}>
+                        <span className="min">{item.minute}&apos;</span>
+                        <i className={`g ${GLYPH[item.event]}`} aria-hidden="true" />
+                        <span className="txt">
+                            <span className={`tag ${item.team}`}>{TEAMS[item.team].code}</span>
+                            {item.text}
                         </span>
-                        <span className="text-gray-600 text-[10px] leading-tight">
-                            {formatActionType(action.type, action.subAction)}
-                            {action.replacementPlayer && (
-                                <span className="text-gray-700"> · {action.replacementPlayer}</span>
-                            )}
-                        </span>
-                    </div>
-
-                    <span
-                        className={`text-[10px] font-mono font-bold flex-shrink-0 px-1.5 py-0.5 rounded-md ${
-                            isHome
-                                ? 'bg-amber-500/10 text-amber-500/80'
-                                : 'bg-blue-500/10 text-blue-400/80'
-                        }`}
-                    >
-                        {formatGameActionMinute(action.minute)}
-                    </span>
-                </motion.div>
-            ))}
-        </div>
+                    </li>
+                ) : (
+                    <li key={item.id}>
+                        <span className="min">{item.minute !== null ? `${item.minute}'` : ''}</span>
+                        <i aria-hidden="true" />
+                        <span className="sys">{item.text}</span>
+                    </li>
+                ))}
+            </ul>
+        </section>
     );
 };
 
