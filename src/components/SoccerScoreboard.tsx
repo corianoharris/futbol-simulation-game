@@ -3,7 +3,8 @@ import React, { useReducer, useEffect, useState } from 'react';
 import { initializeMirageServer } from '../server/mirage';
 import { gameReducer, initialState } from '@/store/GameReducer';
 import { useGameActions } from '../hooks/useGameActions';
-import { STATUS_LABEL, getMatchStatus } from '@/utils/gameUtils';
+import { BallStyle, GameActionType, GameState } from '@/types/game';
+import { getMatchStatus, isGoal } from '@/utils/gameUtils';
 import ScoreDisplay from '@/components/ScoreDisplay';
 import GameEvents from '@/components/GameEvents';
 import MatchTimeline from '@/components/MatchTimeline';
@@ -17,14 +18,70 @@ initializeMirageServer();
 const SPEEDS = [1, 3, 8, 20] as const;
 
 /** How long the coin toss runs before kick-off, in ms. */
-export const TOSS_MS = 1800;
+/**
+ * Pre-match, in ms: walk out in two files behind the referee, handshakes down the line, the coin toss
+ * (captains walk to the referee, then the flip), the winner's choice, then everyone jogs into position.
+ */
+const PREMATCH: [NonNullable<GameState['preMatch']>, number][] = [
+    ['tunnel', 700],      // everyone off the pitch first (a rematch starts from the tunnel too)
+    ['walkout', 3200],
+    ['lineup', 2200],     // both teams form their own lines, FLBK left and DOM right
+    ['toss', 4300],       // captains meet the referee, then the flip
+    ['choice', 1800],
+    ['regroup', 1500],    // the captains walk back to their lines first
+    ['stepforward', 900], // DOM step straight forward, clear of the FLBK line, before walking along it
+    ['handshake', 9600],  // single file round the FLBK line and back, 0.3 s apart (last one: 3 s + ~6.3 s walk)
+    ['settle', 300],      // hand DOM back from the walk animation to normal moves, so they jog into shape like FLBK  // DOM walk over and along the FLBK line, shaking every hand, then settle
+    ['positions', 1800],
+];
+/**
+ * Half-time, in ms: everyone walks down the tunnel, a couple of seconds in the dressing room, then
+ * back out into position (Pitch times the walk back with HALFTIME_RETURN_MS).
+ */
+export const HALFTIME_MS = 7600;
+/** Everything from pressing Kick off to the first whistle. */
+export const TOSS_MS = PREMATCH.reduce((t, [, ms]) => t + ms, 0);
 
-/** Fair coin: which side wins the toss. */
-const flipCoin = (): 'home' | 'away' => (Math.random() < 0.5 ? 'home' : 'away');
+/** Stoppages: [time from the whistle to the kick / throw / swap, then time before play restarts], in ms. */
+const STOPPAGE_MS: Partial<Record<GameActionType, [number, number]>> = {
+    penalty: [1800, 1600],
+    // corners, goal kicks and throw-ins include ~1.3 s of the ball going out (BALL_OUT_MS in Pitch)
+    corner: [2400, 1200],
+    free_kick: [1500, 1100],
+    altercation: [0, 2800],
+    bench_card: [0, 2400],
+    coach_clash: [0, 3000],
+    yellow_card: [0, 2000],
+    red_card: [0, 2600],
+    keeper_release: [2000, 900],
+    goal: [5200, 1800], // VAR: check, on-field review, decision (see Pitch); then, if ruled out, a pause before the free kick
+    goal_kick: [2200, 1000],
+    throw_in: [2100, 900],
+};
+const SUB_MS: [number, number] = [1800, 1400];
+ /** Goal: celebration, then players line up for the kick-off, in ms. */
+const CELEBRATE_MS = 3800; // ball hits the net, then the GOAL band (delayed 1.3 s in CSS)
+const KICKOFF_MS = 1300;
+const stoppageMs = (type: GameActionType | undefined) => (type && STOPPAGE_MS[type]) || SUB_MS;
+
+/** Fair coin; the winner either takes the kick-off or picks an end, and the other side gets the other choice. */
+const flipCoin = () => ({
+    winner: Math.random() < 0.5 ? 'home' : 'away',
+    choice: Math.random() < 0.5 ? 'kickoff' : 'ends',
+    homeRightFirst: Math.random() < 0.5,
+    // A different match ball each game
+    ballStyle: BALL_STYLES[Math.floor(Math.random() * BALL_STYLES.length)],
+});
+const BALL_STYLES: BallStyle[] = ['classic', 'floodlight', 'arc', 'comet'];
 
 const SoccerScoreboard = () => {
     const [state, dispatch] = useReducer(gameReducer, initialState);
     const [speed, setSpeed] = useState<number>(1);
+    // Clock stays stopped from a penalty award or substitution until shortly after it plays out
+    const stoppage = !!state.pendingStoppage || state.stoppageDone;
+    const lastAction = state.actions[state.actions.length - 1];
+    const lastType = lastAction?.type;
+    const lastIsGoal = !!lastAction && isGoal(lastAction);
     const { generateGameAction } = useGameActions(state, dispatch);
     const status = getMatchStatus(state);
 
@@ -40,7 +97,7 @@ const SoccerScoreboard = () => {
     useEffect(() => {
         let interval: NodeJS.Timeout;
 
-        if (state.isPlaying && !state.isHalftime) {
+        if (state.isPlaying && !state.isHalftime && !stoppage) {
             interval = setInterval(() => {
                 const currentTime = state.gameTime;
 
@@ -68,7 +125,24 @@ const SoccerScoreboard = () => {
         }
 
         return () => clearInterval(interval);
-    }, [state.isPlaying, state.isHalftime, state.gameTime, state.addedTime, generateGameAction, speed]);
+    }, [state.isPlaying, state.isHalftime, state.gameTime, state.addedTime, generateGameAction, speed, stoppage]);
+
+    // Stoppage: players line up for the penalty / walk to the touchline, then it plays out
+    useEffect(() => {
+        if (!state.pendingStoppage) return;
+        const t = setTimeout(() => dispatch({ type: 'COMPLETE_STOPPAGE' }), stoppageMs(state.pendingStoppage.type)[0]);
+        return () => clearTimeout(t);
+    }, [state.pendingStoppage]);
+
+    // ...and the result shows for a moment before play restarts
+    // (after a goal: celebrate, then line up for the kick-off)
+    useEffect(() => {
+        if (!state.stoppageDone) return;
+        const t = lastIsGoal && !state.kickoffSetup
+            ? setTimeout(() => dispatch({ type: 'GOAL_KICKOFF' }), CELEBRATE_MS)
+            : setTimeout(() => dispatch({ type: 'PLAY_ON' }), lastIsGoal ? KICKOFF_MS : stoppageMs(lastType)[1]);
+        return () => clearTimeout(t);
+    }, [state.stoppageDone, state.kickoffSetup, lastType, lastIsGoal]);
 
     // Half-time break, then the second half starts at 46'
     useEffect(() => {
@@ -77,17 +151,23 @@ const SoccerScoreboard = () => {
                 dispatch({ type: 'SET_HALFTIME', payload: false });
                 dispatch({ type: 'SET_PLAYING', payload: true });
                 dispatch({ type: 'UPDATE_TIME', payload: 46 });
-            }, 3000);
+            }, HALFTIME_MS);
 
             return () => clearTimeout(gameTimer);
         }
     }, [state.isHalftime]);
 
-    // Coin toss: show the flip, then kick off
+    // Walk-out, coin toss, take positions, then kick off
     useEffect(() => {
         if (!state.isTossing) return;
-        const t = setTimeout(() => dispatch({ type: 'END_TOSS' }), TOSS_MS);
-        return () => clearTimeout(t);
+        // START_TOSS already set the first phase; step through the rest, then the whistle
+        let at = 0;
+        const ts = PREMATCH.slice(1).map(([phase], i) => {
+            at += PREMATCH[i][1];
+            return setTimeout(() => dispatch({ type: 'SET_PREMATCH', payload: phase }), at);
+        });
+        ts.push(setTimeout(() => dispatch({ type: 'END_TOSS' }), TOSS_MS));
+        return () => ts.forEach(clearTimeout);
     }, [state.isTossing]);
 
     // Full time: briefly flash the winning side
@@ -127,17 +207,10 @@ const SoccerScoreboard = () => {
 
     return (
         <div className="match">
-            <div className="bar">
-                <div className="bar-meta">
-                    <span className="label">League · Matchday 18</span>
-                    <span className="status" data-status={status} data-testid="match-status">
-                        {STATUS_LABEL[status]}
-                    </span>
-                </div>
+            <header className="bar">
+                <ScoreDisplay state={state} />
                 <div className="controls">
-                    <button className="btn btn-primary" onClick={primary.onClick} disabled={primary.disabled}>
-                        {primary.label}
-                    </button>
+                    <span className="label">League · Matchday 18</span>
                     <div className="seg" role="group" aria-label="Simulation speed">
                         {SPEEDS.map(s => (
                             <button key={s} aria-pressed={speed === s} onClick={() => setSpeed(s)}
@@ -146,11 +219,13 @@ const SoccerScoreboard = () => {
                             </button>
                         ))}
                     </div>
+                    <button className="btn btn-primary" onClick={primary.onClick} disabled={primary.disabled}>
+                        {primary.label}
+                    </button>
                     <button className="btn" onClick={restart} disabled={status === 'toss'}>New match</button>
                 </div>
-            </div>
+            </header>
 
-            <ScoreDisplay state={state} />
             <div className="main">
                 <div className="stage">
                     <Pitch state={state} />

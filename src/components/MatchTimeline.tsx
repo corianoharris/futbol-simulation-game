@@ -1,6 +1,6 @@
 import React, { useMemo } from 'react';
-import { GameState } from '../types/game';
-import { EventKind, buildCommentary, getMatchStatus } from '../utils/gameUtils';
+import { GameAction, GameState } from '../types/game';
+import { EventKind, Side, buildCommentary, getMatchStatus, otherSide } from '../utils/gameUtils';
 
 type MatchTimelineProps = {
     state: GameState;
@@ -10,9 +10,25 @@ const W = 960, LEFT = 34, RIGHT = 12, MID = 75, MAX_MIN = 96;
 const x = (m: number) => LEFT + (W - LEFT - RIGHT) * Math.min(m, MAX_MIN) / MAX_MIN;
 const TICKS = [0, 15, 30, 45, 60, 75, 90];
 // Draw quiet marks first so goals and cards sit on top
-const ORDER: EventKind[] = ['poss', 'foul', 'offside', 'corner', 'sub', 'injury', 'shot', 'save', 'altercation', 'yellow', 'red', 'goal'];
+const ORDER: EventKind[] = ['poss', 'throw', 'var', 'foul', 'offside', 'corner', 'sub', 'injury', 'shot', 'save', 'altercation', 'yellow', 'red', 'goal'];
 
-/** Match flow strip: 0–90' with FLBK events above the line and DOM below. */
+/** Momentum: which side was attacking in an event, if it was an attacking event at all. */
+const attacker = (a: GameAction): Side | null => {
+    switch (a.type) {
+        case 'goal': case 'penalty': case 'shot_on_target': case 'shot_off_target': case 'corner': case 'offside':
+            return a.team;
+        case 'save': // the keeper's side made the save, so the other side was attacking
+            return otherSide(a.team);
+        default:
+            return null;
+    }
+};
+const BUCKET = 5, BUCKETS = 18, BAR_MAX = 48;
+
+/**
+ * Match flow strip: 0–90' with FLBK above the line and DOM below. Soft bars behind show momentum
+ * (attacks per five minutes); goals, cards and shots sit on top.
+ */
 const MatchTimeline: React.FC<MatchTimelineProps> = ({ state }) => {
     const status = getMatchStatus(state);
     const lines = useMemo(
@@ -20,21 +36,45 @@ const MatchTimeline: React.FC<MatchTimelineProps> = ({ state }) => {
         [state.actions]
     );
     const now = status === 'ft' ? MAX_MIN : state.isHalftime ? 45 : state.gameTime;
+    const momentum = useMemo(() => {
+        const b = Array.from({ length: BUCKETS }, () => ({ home: 0, away: 0 }));
+        for (const a of state.actions) {
+            const side = attacker(a);
+            if (side) b[Math.min(BUCKETS - 1, Math.floor(a.minute / BUCKET))][side]++;
+        }
+        const max = Math.max(2, ...b.map(v => Math.max(v.home, v.away)));
+        return b.map(v => ({ home: (v.home / max) * BAR_MAX, away: (v.away / max) * BAR_MAX }));
+    }, [state.actions]);
 
     return (
-        <div className="flow">
+        <section className="card flow">
             <div className="flow-head">
-                <span className="label">Match flow · FLBK above, DOM below</span>
+                <h2 className="card-h">Match flow</h2>
+                <span className="label">FLBK above · DOM below · bars show momentum</span>
                 <div className="legend">
                     <span><i className="g g-goal" />Goal</span>
                     <span><i className="g g-yellow" />Booking</span>
                     <span><i className="g g-red" />Sending off</span>
                     <span><i className="g g-dot" />Shot</span>
+                    <span><i className="g g-clash" />Altercation</span>
+                    <span><i className="g g-momentum" />Momentum</span>
                 </div>
             </div>
             <div className="flow-scroll">
                 <svg viewBox={`0 0 ${W} 150`} role="img" aria-label="Timeline of match events by minute">
                     <rect x={LEFT} y={MID - 56} width={Math.max(0, x(now) - LEFT)} height="112" fill="var(--line)" opacity=".45" />
+                    {/* Momentum bars behind the events */}
+                    <g aria-hidden="true">
+                        {momentum.map((m, i) => {
+                            const x0 = x(i * BUCKET) + 1.5, w = x((i + 1) * BUCKET) - x(i * BUCKET) - 3;
+                            return (
+                                <g key={i}>
+                                    {m.home > 0 && <rect x={x0} y={MID - m.home} width={w} height={m.home} rx="2" fill="var(--home)" opacity=".28" />}
+                                    {m.away > 0 && <rect x={x0} y={MID} width={w} height={m.away} rx="2" fill="var(--away)" opacity=".28" />}
+                                </g>
+                            );
+                        })}
+                    </g>
                     <line x1={LEFT} x2={W - RIGHT} y1={MID} y2={MID} stroke="var(--muted)" strokeWidth="1" />
                     {TICKS.map(m => (
                         <g key={m}>
@@ -86,7 +126,7 @@ const MatchTimeline: React.FC<MatchTimelineProps> = ({ state }) => {
                     )}
                 </svg>
             </div>
-        </div>
+        </section>
     );
 };
 

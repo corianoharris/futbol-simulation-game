@@ -74,6 +74,16 @@ export const buildLineup = (players: string[], actions: GameAction[], side: Side
             case 'red_card':
                 card(a.player, 'red');
                 break;
+            case 'bench_card':
+                // A substitute sent to the stands can't come on; the coach isn't in the squad list
+                if (a.player === 'coach') break;
+                if (a.benchCard === 'red') {
+                    const b = bench.indexOf(a.player);
+                    if (b >= 0) { bench.splice(b, 1); off.push(a.player); sentOff.add(a.player); }
+                } else {
+                    yellows[a.player] = (yellows[a.player] ?? 0) + 1;
+                }
+                break;
             case 'yellow_card':
                 card(a.player, 'yellow');
                 break;

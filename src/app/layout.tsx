@@ -1,20 +1,21 @@
 import type { Metadata } from "next";
-import { Barlow, Barlow_Condensed, Big_Shoulders } from "next/font/google";
+import { Barlow_Condensed, Inter } from "next/font/google";
 import "./globals.css";
 
-const display = Big_Shoulders({
+// Broadcast look: condensed display type for scores and labels, Inter for reading text
+const display = Barlow_Condensed({
   subsets: ["latin"],
-  weight: ["600", "800", "900"],
+  weight: ["600", "700", "800", "900"],
   variable: "--font-display",
 });
-const body = Barlow({
+const body = Inter({
   subsets: ["latin"],
   weight: ["400", "500", "600", "700"],
   variable: "--font-body",
 });
 const label = Barlow_Condensed({
   subsets: ["latin"],
-  weight: ["500", "600"],
+  weight: ["500", "600", "700"],
   variable: "--font-label",
 });
 
@@ -29,8 +30,9 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en">
-      <body className={`${display.variable} ${body.variable} ${label.variable} antialiased`}>
+    // Font variables go on <html> so the :root tokens in globals.css (which reference them) resolve
+    <html lang="en" className={`${display.variable} ${body.variable} ${label.variable}`}>
+      <body className="antialiased">
         {children}
       </body>
     </html>

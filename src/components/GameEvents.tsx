@@ -1,6 +1,6 @@
 import React, { useMemo } from 'react';
 import { GameState } from '../types/game';
-import { EventKind, TEAMS, buildCommentary, isGoal, otherSide, Side } from '../utils/gameUtils';
+import { EventKind, TEAMS, buildCommentary, isGoal, otherSide, Side, tossLine } from '../utils/gameUtils';
 
 type GameEventsProps = {
     state: GameState;
@@ -8,7 +8,7 @@ type GameEventsProps = {
 
 const GLYPH: Record<EventKind, string> = {
     goal: 'g-goal', yellow: 'g-yellow', red: 'g-red', shot: 'g-dot', save: 'g-dot', sub: 'g-sub',
-    injury: 'g-sub', corner: 'g-flag', foul: 'g-dot', offside: 'g-flag', poss: 'g-dot', altercation: 'g-clash',
+    injury: 'g-sub', corner: 'g-flag', foul: 'g-dot', offside: 'g-flag', poss: 'g-dot', throw: 'g-dot', var: 'g-flag', altercation: 'g-clash',
 };
 
 type FeedItem =
@@ -17,6 +17,7 @@ type FeedItem =
 
 /** Commentary feed, newest first, with kick-off, half-time and full-time lines. */
 const GameEvents: React.FC<GameEventsProps> = ({ state }) => {
+    const toss = tossLine(state);
     const items = useMemo(() => {
         const lines = buildCommentary(state.actions);
         const firstHalf = lines.filter(l => l.minute <= 45);
@@ -26,7 +27,7 @@ const GameEvents: React.FC<GameEventsProps> = ({ state }) => {
 
         const out: FeedItem[] = [];
         const k = state.kickoffTeam;
-        if (k) out.push({ kind: 'system', id: 'ko', minute: null, text: `${TEAMS[k].name} win the toss and get us underway.` });
+        if (k) out.push({ kind: 'system', id: 'ko', minute: null, text: toss });
         out.push(...firstHalf.map(toItem));
 
         const reachedHalftime = state.isHalftime || state.gameTime > 45 || secondHalf.length > 0;
@@ -45,12 +46,12 @@ const GameEvents: React.FC<GameEventsProps> = ({ state }) => {
             out.push({ kind: 'system', id: 'ft', minute: 90, text: `Full-time: FLBK ${state.homeScore}–${state.awayScore} DOM.` });
         }
         return out.reverse();
-    }, [state.actions, state.gameTime, state.isHalftime, state.kickoffTeam, state.isGameOver, state.homeScore, state.awayScore]);
+    }, [state.actions, state.gameTime, state.isHalftime, state.kickoffTeam, toss, state.isGameOver, state.homeScore, state.awayScore]);
 
     const count = state.actions.length;
 
     return (
-        <section className="comm">
+        <section className="card comm">
             <div className="sec-h">
                 <h2>Commentary</h2>
                 <span className="label">{count} event{count === 1 ? '' : 's'}</span>

@@ -30,9 +30,9 @@ const MatchStats: React.FC<MatchStatsProps> = ({ state }) => {
         : `${hs > as ? 'Fallbrook Athletic' : 'Dominion City'} win ${Math.max(hs, as)}–${Math.min(hs, as)}`;
 
     return (
-        <section>
+        <section className="card">
             <div className="sec-h">
-                <h2>Match stats</h2>
+                <h2>Stats</h2>
                 <span className="label">
                     <span style={{ color: 'var(--home)' }}>FLBK</span> · <span style={{ color: 'var(--away)' }}>DOM</span>
                 </span>

@@ -2,7 +2,7 @@ import React from 'react';
 import { render, screen, waitFor, act } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import '@testing-library/jest-dom';
-import SoccerScoreboard, { TOSS_MS } from '@/components/SoccerScoreboard';
+import SoccerScoreboard, { HALFTIME_MS, TOSS_MS } from '@/components/SoccerScoreboard';
 import * as ScoreDisplayModule from '@/components/ScoreDisplay';
 import * as GameEventsModule from '@/components/GameEvents';
 import * as MatchTimelineModule from '@/components/MatchTimeline';
@@ -136,8 +136,8 @@ describe('SoccerScoreboard', () =>
             expect(lastCall.state.isPlaying).toBe(false);
         });
 
-        // Advance through halftime delay (3000ms until second half starts)
-        act(() => { jest.advanceTimersByTime(3000); });
+        // Advance through the half-time break (walk off, dressing room, walk back out)
+        act(() => { jest.advanceTimersByTime(HALFTIME_MS); });
 
         // Second half should have started at minute 46
         await waitFor(() => {

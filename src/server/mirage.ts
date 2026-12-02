@@ -59,12 +59,19 @@ const domRoster = [
     'Raúl',
 ];
 
+type MirageServer = ReturnType<typeof createServer>;
+const holder = globalThis as typeof globalThis & { __mirageServer?: MirageServer };
+
+/**
+ * Starts the mock API in the browser. Hot reloads in dev re-run this module, so any server left over
+ * from the previous version is shut down first (otherwise Pretender warns about a second instance).
+ */
 export const initializeMirageServer = () => {
-    if (typeof window !== 'undefined') {
-        createServer({
-            routes() {
-                this.get("/api/players", () => [...flbkRoster, ...domRoster]);
-            },
-        });
-    }
+    if (typeof window === 'undefined') return;
+    holder.__mirageServer?.shutdown();
+    holder.__mirageServer = createServer({
+        routes() {
+            this.get("/api/players", () => [...flbkRoster, ...domRoster]);
+        },
+    });
 };

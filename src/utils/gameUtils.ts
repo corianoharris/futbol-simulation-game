@@ -21,7 +21,7 @@ export const rosterFor = (players: string[], side: Side) =>
 };
 
 export const isGoal = (a: GameAction) =>
-    a.type === 'goal' || (a.type === 'penalty' && a.subAction === 'scored');
+    (a.type === 'goal' && !a.disallowed) || (a.type === 'penalty' && a.subAction === 'scored');
 
 /** Stable 0–1 value derived from an action id, so text and positions don't change between renders. */
 export const seeded = (id: string, salt = 0) =>
@@ -33,7 +33,7 @@ export const seeded = (id: string, salt = 0) =>
 const choose = <T,>(id: string, items: T[], salt = 0) => items[Math.floor(seeded(id, salt) * items.length)];
 
 export type EventKind =
-    'goal' | 'yellow' | 'red' | 'shot' | 'save' | 'sub' | 'injury' | 'corner' | 'foul' | 'offside' | 'poss' | 'altercation';
+    'goal' | 'yellow' | 'red' | 'shot' | 'save' | 'sub' | 'injury' | 'corner' | 'foul' | 'offside' | 'poss' | 'throw' | 'var' | 'altercation';
 
 /** A card from an altercation, with second yellows already worked out. */
 export type LineCard = { team: Side; player: string; red: boolean; secondYellow: boolean };
@@ -47,9 +47,19 @@ export type CommentaryLine = {
     /** Shot that reached the keeper without going in (counts as a save for the other side). */
     saved?: boolean;
     secondYellow?: boolean;
+    /** Card shown to a substitute or coach: shown in the feed but not counted in player stats. */
+    bench?: boolean;
     /** Altercation cards, for stats and the timeline. */
     cards?: LineCard[];
 };
+
+/** Why a player was booked or sent off. Fouls by default; dissent when they go after an official. */
+export const YELLOW_REASONS = ['a late challenge', 'a cynical trip', 'time-wasting', 'pulling a shirt', 'a deliberate handball', 'a reckless tackle', 'stopping a counter-attack'];
+export const RED_REASONS = ['serious foul play', 'violent conduct', 'denying an obvious goal-scoring chance', 'a two-footed lunge', 'an elbow off the ball'];
+export const DISSENT_REASONS = {
+    yellow: { referee: ['dissent, shouting at the referee', 'waving an imaginary card at the referee'], linesman: ['arguing with the linesman', 'dissent towards the linesman'] },
+    red: { referee: ['abusive language towards the referee', 'confronting the referee'], linesman: ['swearing at the linesman', 'abusive language towards the linesman'] },
+} as const;
 
 export const formatMinute = (minute: number) => `${minute}'`;
 
@@ -84,8 +94,12 @@ export const buildCommentary = (actions: GameAction[]): CommentaryLine[] =>
         switch (a.type)
         {
             case 'goal':
+                if (a.disallowed) {
+                    const why = { offside: 'offside in the build-up', handball: 'a handball', foul: 'a foul on the keeper' }[a.varCheck?.reason ?? 'offside'];
+                    return line('var', `No goal! VAR rules out ${p}'s strike for ${why}.`);
+                }
                 score[team]++;
-                return line('goal', `Goal! ${p} ${choose(a.id, ['finishes low into the corner', 'heads it in at the back post', 'smashes it into the roof of the net', 'taps in from close range'])}. ${scoreLine(team)}`);
+                return line('goal', `Goal! ${p} ${choose(a.id, ['finishes low into the corner', 'heads it in at the back post', 'smashes it into the roof of the net', 'taps in from close range'])}. ${a.varCheck ? 'VAR confirms it. ' : ''}${scoreLine(team)}`);
             case 'penalty':
                 if (a.subAction === 'scored')
                 {
@@ -95,17 +109,29 @@ export const buildCommentary = (actions: GameAction[]): CommentaryLine[] =>
                 if (a.subAction === 'blocked') return line('shot', `Penalty saved! ${p} is denied from the spot.`, { saved: true });
                 return line('shot', `${p} blazes the penalty over the bar.`);
             case 'shot_on_target':
-                return line('shot', `${p} tests the keeper from ${choose(a.id, ['20 yards', 'the edge of the box', 'a tight angle', 'close range'])}. Held.`, { saved: true });
+                return line('shot', `${p} tests the keeper from ${choose(a.id, ['20 yards', 'the edge of the box', 'a tight angle', 'close range'])}. ${a.parried ? 'Tipped round the post for a corner.' : 'Held.'}`, { saved: true });
             case 'shot_off_target':
-                return line('shot', `${p} ${choose(a.id, ['drags it wide', 'fires over', 'curls it just past the post', 'skies it'])}.`);
+                if (a.deflected) return line('shot', `${p}'s shot ${choose(a.id, ['takes a deflection', 'is blocked', 'clips a defender'])} and goes behind for a corner.`);
+                return line('shot', `${p} ${choose(a.id, ['drags it wide', 'fires over', 'curls it just past the post', 'skies it'])}. Goal kick.`);
             case 'save':
-                return line('save', `Big save from ${p} to keep ${TEAMS[otherSide(team)].code} out.`);
+                return line('save', `Big save from ${p} to keep ${TEAMS[otherSide(team)].code} out${a.parried ? ', pushed behind for a corner' : ''}.`);
             case 'corner':
-                return line('corner', `Corner to ${code}, won by ${p}.`);
+                return line('corner', `Corner to ${code}. ${p} ${choose(a.id, ['whips it in', 'swings it to the back post', 'floats it to the near post', 'curls it into the six-yard box'])}.`);
             case 'foul':
                 return line('foul', `Foul by ${p}.`);
             case 'offside':
                 return line('offside', `Flag up. ${p} strays offside.`);
+            case 'throw_in':
+            {
+                const outBy = a.opponent ? `${surname(a.opponent)} ${choose(a.id, ['overhits a pass', 'is bundled out of play', 'sees a pass run out', 'clears it into the stands'], 5)}. ` : '';
+                return line('throw', `${outBy}Throw-in to ${code}. ${p} ${choose(a.id, ['takes it quickly', 'launches it long', 'finds a teammate down the line', 'takes it short'])}.`);
+            }
+            case 'free_kick':
+                return line('poss', `Free kick to ${code}. ${p} ${choose(a.id, ['takes it quickly', 'knocks it forward', 'plays it into space', 'whips it in'])}.`);
+            case 'keeper_release':
+                return line('poss', `${p} ${seeded(a.id) < 0.35 ? 'rolls it out to a defender' : 'punts it upfield'}.`);
+            case 'goal_kick':
+                return line('poss', `Goal kick. ${p} ${choose(a.id, ['launches it long', 'goes long to halfway', 'clips it out to the wing', 'thumps it upfield'])}.`);
             case 'possession_change':
                 return line('poss', `${code} win it back through ${p}.`);
             case 'substitution':
@@ -114,8 +140,9 @@ export const buildCommentary = (actions: GameAction[]): CommentaryLine[] =>
             {
                 const key = `${team}:${a.player}`;
                 yellows[key] = (yellows[key] ?? 0) + 1;
-                if (yellows[key] >= 2) return line('red', `Second yellow for ${p}. ${code} are down a man.`, { secondYellow: true });
-                return line('yellow', `${p} is booked for a late challenge.`);
+                const why = a.reason ?? choose(a.id, YELLOW_REASONS, 2);
+                if (yellows[key] >= 2) return line('red', `Second yellow for ${p}, for ${why}. ${code} are down a man.`, { secondYellow: true });
+                return line('yellow', `${p} is booked for ${why}.`);
             }
             case 'altercation':
             {
@@ -126,17 +153,32 @@ export const buildCommentary = (actions: GameAction[]): CommentaryLine[] =>
                     yellows[key] = (yellows[key] ?? 0) + 1;
                     return { team: c.team, player: c.player, red: false, secondYellow: yellows[key] >= 2 };
                 });
-                const said = cards.map(c => {
-                    const who = surname(c.player);
-                    if (c.red) return `${who} is sent off!`;
-                    if (c.secondYellow) return `That's a second yellow for ${who}, who is sent off!`;
-                    return `${who} is booked.`;
-                });
-                const outcome = said.length ? said.join(' ') : 'The referee calms things down without a card.';
-                return line('altercation', `Tempers flare! ${p} and ${opp} square up after the challenge. ${outcome}`, { cards });
+                // Short: "Tempers flare! A and B square up. Both booked." / "A booked." / "A sent off!"
+                const plain = cards.filter(c => !c.red && !c.secondYellow);
+                const said = plain.length === 2 ? ['Both booked.'] : plain.map(c => `${surname(c.player)} booked.`);
+                for (const c of cards) {
+                    if (c.red) said.push(`${surname(c.player)} sent off!`);
+                    else if (c.secondYellow) said.push(`${surname(c.player)} sent off (second yellow)!`);
+                }
+                const outcome = said.length ? said.join(' ') : 'Ref calms it down.';
+                return line('altercation', `Tempers flare! ${p} and ${opp} square up. ${outcome}`, { cards });
+            }
+            case 'coach_clash':
+            {
+                const said = (a.cards ?? []).map(c => `the ${TEAMS[c.team].code} coach ${c.card === 'red' ? 'is sent to the stands' : 'is booked'}`);
+                const outcome = said.length ? `${said.join(' and ')}.` : 'the fourth official calms them down.';
+                return line('altercation', `The two coaches square up on the touchline! After a word from the referee, ${outcome}`, { bench: true });
+            }
+            case 'bench_card':
+            {
+                const coach = a.player === 'coach';
+                const who = coach ? `The ${code} coach` : `${p}, on the ${code} bench,`;
+                return line(a.benchCard === 'red' ? 'red' : 'yellow', a.benchCard === 'red'
+                    ? `${who} is sent to the stands for ${a.reason ?? 'dissent'}!`
+                    : `${who} is booked for ${a.reason ?? 'dissent'}.`, { bench: true });
             }
             case 'red_card':
-                return line('red', `Straight red for ${p}! ${code} are down a man.${gk ? ` ${gk} goes in goal.` : ''}`);
+                return line('red', `Straight red for ${p} for ${a.reason ?? choose(a.id, RED_REASONS, 2)}! ${code} are down a man.${gk ? ` ${gk} goes in goal.` : ''}`);
             case 'injury':
                 return line('injury', r
                     ? `${p} can't continue. ${r} replaces him.`
@@ -167,9 +209,9 @@ export const computeStats = (lines: CommentaryLine[]): Record<Side, TeamStats> =
             case 'corner': T.corners++; break;
             case 'foul': T.fouls++; break;
             case 'offside': T.offsides++; break;
-            case 'yellow': T.yellow++; break;
-            case 'red': T.red++; if (l.secondYellow) T.yellow++; break;
-            case 'altercation': T.altercations++; break;
+            case 'yellow': if (!l.bench) T.yellow++; break;
+            case 'red': if (!l.bench) { T.red++; if (l.secondYellow) T.yellow++; } break;
+            case 'altercation': if (!l.bench) T.altercations++; break;
         }
         for (const c of l.cards ?? []) {
             const C = s[c.team];
@@ -185,6 +227,18 @@ export const scorersFor = (actions: GameAction[], side: Side) =>
     actions
         .filter(a => a.team === side && isGoal(a))
         .map(a => `${surname(a.player)} ${a.minute}'${a.type === 'penalty' ? ' (pen)' : ''}`);
+
+/** What came of the coin toss, e.g. "FLBK win the toss and take the kick-off. DOM choose to attack right." */
+export const tossLine = (state: GameState) =>
+{
+    const w = state.tossWinner;
+    if (!w) return '';
+    const o = otherSide(w);
+    const wRight = (w === 'home') === state.homeRightFirst;
+    return state.tossChoice === 'kickoff'
+        ? `${TEAMS[w].code} win the toss and take the kick-off. ${TEAMS[o].code} choose to attack ${wRight ? 'left' : 'right'}.`
+        : `${TEAMS[w].code} win the toss and choose to attack ${wRight ? 'right' : 'left'}. ${TEAMS[o].code} kick off.`;
+};
 
 export type MatchStatus = 'pre' | 'toss' | 'live' | 'paused' | 'ht' | 'ft';
 

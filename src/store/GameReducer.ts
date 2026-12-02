@@ -22,7 +22,16 @@ export const initialState: GameState = {
     homeSubsUsed: 0,
     awaySubsUsed: 0,
     kickoffTeam: null,
-    isTossing: false
+    tossWinner: null,
+    tossChoice: null,
+    homeRightFirst: true,
+    ballStyle: 'classic',
+    preMatch: null,
+    isTossing: false,
+    pendingStoppage: null,
+    stoppageDone: false,
+    queuedStoppage: null,
+    kickoffSetup: false
 };
 
 export const gameReducer = (state: GameState, action: GameDispatchAction): GameState => {
@@ -123,14 +132,56 @@ export const gameReducer = (state: GameState, action: GameDispatchAction): GameS
         case 'START_TOSS':
             return {
                 ...state,
-                kickoffTeam: action.payload,
+                // payload: { winner, choice, homeRightFirst } — the winner takes the kick-off or picks
+                // an end, and the other side gets the other decision
+                tossWinner: action.payload.winner,
+                tossChoice: action.payload.choice,
+                homeRightFirst: action.payload.homeRightFirst,
+                ballStyle: action.payload.ballStyle ?? state.ballStyle,
+                preMatch: 'tunnel',
+                kickoffTeam: action.payload.choice === 'kickoff' ? action.payload.winner
+                    : action.payload.winner === 'home' ? 'away' : 'home',
                 isTossing: true
             };
+        case 'SET_PREMATCH':
+            return { ...state, preMatch: action.payload };
         case 'END_TOSS':
             return {
                 ...state,
+                preMatch: null,
                 isTossing: false,
                 isPlaying: true
+            };
+        case 'STOP_PLAY':
+            return { ...state, pendingStoppage: action.payload };
+        case 'COMPLETE_STOPPAGE': {
+            // The kick is taken / the players swap: log it now, so a penalty goal lands with the ball
+            const pending = state.pendingStoppage;
+            if (!pending) return state;
+            // VAR: the goal stands, or is ruled out and the defending side restarts
+            const ruledOut = !!pending.varCheck?.overturned;
+            const ev = ruledOut ? { ...pending, disallowed: true } : pending;
+            const scored = (ev.type === 'penalty' && ev.subAction === 'scored') || (ev.type === 'goal' && !ruledOut);
+            return {
+                ...state,
+                pendingStoppage: null,
+                stoppageDone: true,
+                queuedStoppage: ruledOut ? pending.varCheck?.restart ?? null : null,
+                actions: [...state.actions, ev],
+                recentAction: ev,
+                homeScore: state.homeScore + (scored && ev.team === 'home' ? 1 : 0),
+                awayScore: state.awayScore + (scored && ev.team === 'away' ? 1 : 0),
+            };
+        }
+        case 'HOLD_PLAY':
+            // Stop the clock for something already logged (goal, altercation); payload = what comes next
+            return { ...state, stoppageDone: true, queuedStoppage: action.payload ?? null };
+        case 'GOAL_KICKOFF':
+            return { ...state, kickoffSetup: true };
+        case 'PLAY_ON':
+            return {
+                ...state, stoppageDone: false, kickoffSetup: false, recentAction: null,
+                pendingStoppage: state.queuedStoppage, queuedStoppage: null,
             };
         case 'RESET_GAME':
             // Back to the pre-match state; the next kick-off starts with a fresh coin toss

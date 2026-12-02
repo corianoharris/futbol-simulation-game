@@ -1,9 +1,13 @@
 import { useCallback } from 'react';
 import { GameState, GameAction, GameDispatchAction, AltercationCard } from '../types/game';
 
-/** Chance that a foul boils over into an altercation (roughly one every 3–4 matches). */
-const ALTERCATION_CHANCE = 0.1;
-import { rosterFor } from '../utils/gameUtils';
+/** Chance that a foul boils over into an altercation (about one a match). */
+const ALTERCATION_CHANCE = 0.35;
+/** Chance a goal goes to a VAR review, and that a reviewed goal is ruled out. */
+const VAR_CHANCE = 0.3;
+const VAR_OVERTURN = 0.35;
+const newId = () => Math.random().toString(36).substr(2, 9);
+import { DISSENT_REASONS, RED_REASONS, YELLOW_REASONS, rosterFor } from '../utils/gameUtils';
 import { buildLineup } from '../utils/lineup';
 
 export const useGameActions = (
@@ -13,13 +17,14 @@ export const useGameActions = (
     const generateGameAction = useCallback(() => {
         if (state.players.length === 0) return;
 
+        // Corners aren't rolled on their own: they only come from shots deflected or tipped behind
         const actionTypes = [
-            'goal', 'yellow_card', 'red_card', 'penalty', 'corner', 'foul',
+            'goal', 'yellow_card', 'red_card', 'penalty', 'foul',
             'substitution', 'injury', 'offside', 'save', 'possession_change',
-            'shot_on_target', 'shot_off_target'
+            'shot_on_target', 'shot_off_target', 'throw_in', 'bench_card', 'coach_clash'
         ] as const;
 
-        const weights = [5, 8, 2, 3, 12, 15, 8, 5, 10, 12, 20, 10, 8];
+        const weights = [5, 8, 2, 3, 15, 8, 5, 10, 12, 20, 12, 10, 14, 2, 1];
         let random = Math.random() * weights.reduce((a, b) => a + b, 0);
         let typeIndex = 0;
 
@@ -37,6 +42,7 @@ export const useGameActions = (
         const squad = rosterFor(state.players, team);
         const goalkeeper = lineup.goalkeeper || squad[0];
         const subsUsed = team === 'home' ? state.homeSubsUsed : state.awaySubsUsed;
+        // Five substitutions per team per match (injury replacements count too)
         const canSub = subsUsed < 5 && lineup.bench.length > 0;
         const pickFrom = (list: string[]) => list[Math.floor(Math.random() * list.length)];
 
@@ -46,6 +52,47 @@ export const useGameActions = (
 
         // A substitution needs a free sub and someone on the bench
         if (type === 'substitution' && !canSub) return;
+
+        // The two coaches square up on the touchline; it can end in a card for either, both, or neither
+        if (type === 'coach_clash') {
+            const sentOff = (side: 'home' | 'away') => state.actions.some(a =>
+                (a.type === 'bench_card' && a.team === side && a.player === 'coach' && a.benchCard === 'red')
+                || (a.type === 'coach_clash' && (a.cards ?? []).some(c => c.team === side && c.card === 'red')));
+            if (sentOff('home') || sentOff('away')) return;
+            const one: 'home' | 'away' = Math.random() < 0.5 ? 'home' : 'away';
+            const roll = Math.random();
+            const cards: AltercationCard[] =
+                roll < 0.35 ? [{ team: 'home', player: 'coach', card: 'yellow' }, { team: 'away', player: 'coach', card: 'yellow' }] :
+                roll < 0.6 ? [{ team: one, player: 'coach', card: 'yellow' }] :
+                roll < 0.72 ? [{ team: one, player: 'coach', card: 'red' }] : [];
+            const clash: GameAction = {
+                id: Math.random().toString(36).substr(2, 9), type: 'coach_clash', team: one, player: 'coach', minute: state.gameTime, cards,
+            };
+            dispatch({ type: 'ADD_ACTION', payload: clash });
+            dispatch({ type: 'SET_RECENT_ACTION', payload: clash });
+            dispatch({ type: 'HOLD_PLAY' });
+            return;
+        }
+
+        // Touchline trouble: the referee cards a substitute or the coach (play stops while it's shown)
+        if (type === 'bench_card') {
+            const coachOff = state.actions.some(a => a.type === 'bench_card' && a.team === team && a.player === 'coach' && a.benchCard === 'red');
+            const onBench = lineup.bench;
+            const who = !coachOff && (onBench.length === 0 || Math.random() < 0.4) ? 'coach' : pickFrom(onBench);
+            if (!who) return;
+            const red = Math.random() < 0.2;
+            const card: GameAction = {
+                id: Math.random().toString(36).substr(2, 9), type: 'bench_card', team, player: who, minute: state.gameTime,
+                benchCard: red ? 'red' : 'yellow',
+                reason: pickFrom(who === 'coach'
+                    ? (red ? ['abusing the fourth official', 'storming onto the pitch'] : ['protesting a decision', 'leaving the technical area'])
+                    : (red ? ['abusive language from the bench', 'throwing a water bottle'] : ['dissent from the bench', 'shouting at the linesman'])),
+            };
+            dispatch({ type: 'ADD_ACTION', payload: card });
+            dispatch({ type: 'SET_RECENT_ACTION', payload: card });
+            dispatch({ type: 'HOLD_PLAY' });
+            return;
+        }
 
         // Keepers make saves, and can occasionally be injured or sent off
         const keeperInvolved = type === 'save'
@@ -59,6 +106,26 @@ export const useGameActions = (
             player,
             minute: state.gameTime
         };
+
+        // Where the ball goes after a shot: deflected or tipped behind for a corner, or kept in play
+        if (type === 'shot_off_target') action.deflected = Math.random() < 0.3;
+        if (type === 'shot_on_target' || type === 'save') action.parried = Math.random() < 0.4;
+        // Bookings: usually a foul, sometimes dissent aimed at the referee or a linesman
+        if (type === 'yellow_card' || type === 'red_card') {
+            const colour = type === 'yellow_card' ? 'yellow' : 'red';
+            if (Math.random() < 0.3) {
+                const at = Math.random() < 0.5 ? 'referee' : 'linesman';
+                action.dissentAt = at;
+                action.reason = pickFrom([...DISSENT_REASONS[colour][at]]);
+            } else {
+                action.reason = pickFrom(colour === 'yellow' ? YELLOW_REASONS : RED_REASONS);
+            }
+        }
+        // Throw-in: someone on the other side put it over the touchline
+        if (type === 'throw_in') {
+            const out = buildLineup(state.players, state.actions, team === 'home' ? 'away' : 'home');
+            action.opponent = pickFrom(out.onPitch.filter(p => p !== out.goalkeeper));
+        }
 
         const setKeeper = (newGK: string | undefined) => {
             if (!newGK) return;
@@ -103,17 +170,23 @@ export const useGameActions = (
         if (type === 'penalty') {
             const outcomes: ('blocked' | 'missed' | 'scored')[] = ['blocked', 'missed', 'scored'];
             action.subAction = outcomes[Math.floor(Math.random() * outcomes.length)];
-
-            if (action.subAction === 'scored') {
-                dispatch({
-                    type: 'UPDATE_SCORE',
-                    payload: {
-                        homeScore: team === 'home' ? state.homeScore + 1 : state.homeScore,
-                        awayScore: team === 'away' ? state.awayScore + 1 : state.awayScore
-                    }
-                });
-            }
-        } else if (type === 'goal') {
+        }
+        // VAR review: play stops with the ball in the net; COMPLETE_STOPPAGE gives or rules out the goal
+        if (type === 'goal' && Math.random() < VAR_CHANCE) {
+            const other = team === 'home' ? 'away' : 'home';
+            const otherLineup = buildLineup(state.players, state.actions, other);
+            const reasons = ['offside', 'handball', 'foul'] as const;
+            action.varCheck = {
+                reason: reasons[Math.floor(Math.random() * reasons.length)],
+                overturned: Math.random() < VAR_OVERTURN,
+                restart: otherLineup.goalkeeper ? {
+                    id: newId(), type: 'free_kick', team: other, player: otherLineup.goalkeeper, minute: state.gameTime,
+                } : undefined,
+            };
+            dispatch({ type: 'STOP_PLAY', payload: action });
+            return;
+        }
+        if (type === 'goal') {
             dispatch({
                 type: 'UPDATE_SCORE',
                 payload: {
@@ -135,9 +208,74 @@ export const useGameActions = (
             dispatch({ type: 'UPDATE_ADDED_TIME', payload: Math.min(5, state.addedTime + Math.floor(Math.random() * 2) + 1) });
         }
 
+        // Restarts and substitutions stop play: they're shown on the pitch first and logged
+        // (with any penalty goal) by COMPLETE_STOPPAGE once they've played out
+        if (type === 'penalty' || type === 'throw_in' || action.replacementPlayer) {
+            dispatch({ type: 'STOP_PLAY', payload: action });
+            return;
+        }
+
         dispatch({ type: 'ADD_ACTION', payload: action });
         dispatch({ type: 'SET_RECENT_ACTION', payload: action });
-        setTimeout(() => dispatch({ type: 'SET_RECENT_ACTION', payload: null }), 3000);
+
+        // Goal: play stops for the celebration, then a kick-off from the centre spot
+        if (type === 'goal') {
+            dispatch({ type: 'HOLD_PLAY' });
+            return;
+        }
+        // Fouls, offsides and bookings stop play: the other side takes a free kick from that spot
+        let freeKick: GameAction | null = null;
+        const card = type === 'yellow_card' || type === 'red_card';
+        if (type === 'foul' || type === 'offside' || card) {
+            const other = team === 'home' ? 'away' : 'home';
+            const otherLineup = buildLineup(state.players, state.actions, other);
+            const taker = pickFrom(otherLineup.onPitch.filter(p => p !== otherLineup.goalkeeper));
+            if (taker) freeKick = {
+                id: newId(), type: 'free_kick', team: other, player: taker,
+                minute: state.gameTime, restartOf: action.id,
+            };
+        }
+        if (type !== 'foul' && !card) setTimeout(() => dispatch({ type: 'SET_RECENT_ACTION', payload: null }), 3000);
+
+        // Bookings: play stays stopped while the referee shows the card, then the free kick
+        if (card) {
+            dispatch({ type: 'HOLD_PLAY', payload: freeKick });
+            return;
+        }
+
+        // Corner to the attacking side, taken by one of their outfield players
+        const cornerFor = (side: 'home' | 'away') => {
+            const L = buildLineup(state.players, state.actions, side);
+            const taker = pickFrom(L.onPitch.filter(p => p !== L.goalkeeper));
+            if (taker) dispatch({ type: 'STOP_PLAY', payload: {
+                id: newId(), type: 'corner', team: side, player: taker, minute: state.gameTime,
+            } satisfies GameAction });
+        };
+
+        // Keeper catches it: holds on a couple of seconds, then rolls it out or punts it
+        // (or tips it behind, which is a corner to the attackers)
+        if (type === 'shot_on_target' || type === 'save') {
+            const keeperTeam = type === 'save' ? team : (team === 'home' ? 'away' : 'home');
+            if (action.parried) { cornerFor(keeperTeam === 'home' ? 'away' : 'home'); return; }
+            const keeper = type === 'save' ? player : buildLineup(state.players, state.actions, keeperTeam).goalkeeper;
+            if (keeper) dispatch({ type: 'STOP_PLAY', payload: {
+                id: newId(), type: 'keeper_release', team: keeperTeam, player: keeper, minute: state.gameTime,
+            } satisfies GameAction });
+            return;
+        }
+
+        // Wide shot: off a defender and behind is a corner; untouched, it's a goal kick
+        if (type === 'shot_off_target') {
+            const other = team === 'home' ? 'away' : 'home';
+            const keeper = buildLineup(state.players, state.actions, other).goalkeeper;
+            if (action.deflected) cornerFor(team);
+            else if (keeper) {
+                dispatch({ type: 'STOP_PLAY', payload: {
+                    id: Math.random().toString(36).substr(2, 9), type: 'goal_kick', team: other, player: keeper, minute: state.gameTime,
+                } satisfies GameAction });
+            }
+            return;
+        }
 
         // Now and then a foul boils over and players from both sides square up
         if (type === 'foul' && Math.random() < ALTERCATION_CHANCE) {
@@ -180,8 +318,13 @@ export const useGameActions = (
                 dispatch({ type: 'UPDATE_ADDED_TIME', payload: Math.min(5, state.addedTime + 1) });
                 dispatch({ type: 'ADD_ACTION', payload: clash });
                 dispatch({ type: 'SET_RECENT_ACTION', payload: clash });
+                // Play stays stopped while the referee sorts it out; the free kick follows
+                dispatch({ type: 'HOLD_PLAY', payload: freeKick });
+                return;
             }
         }
+
+        if (freeKick) dispatch({ type: 'STOP_PLAY', payload: freeKick });
     }, [state, dispatch]);
 
     return { generateGameAction };
