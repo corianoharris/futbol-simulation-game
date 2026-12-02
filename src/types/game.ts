@@ -1,7 +1,14 @@
 export type GameActionType = 'goal' | 'yellow_card' | 'red_card' | 'penalty' |
     'corner' | 'foul' | 'substitution' | 'injury' | 'offside' | 'save' | 'possession_change' | 'shot_on_target' | 'shot_off_target' |
     'throw_in' | 'goal_kick' | 'free_kick' | 'keeper_release' | 'bench_card' | 'coach_clash' |
-    'altercation';
+    'altercation' | 'outburst';
+
+/**
+ * Outburst: an emotional moment that doesn't stop play. Players yell at teammates, talk trash, joke,
+ * bully, sulk or flag; coaches rant, encourage, protest, and give a half-time team talk.
+ */
+export type OutburstKind = 'yell' | 'trash' | 'joke' | 'bully' | 'sulk' | 'tired' | 'showboat'
+    | 'rant' | 'encourage' | 'protest' | 'teamtalk' | 'blame';
 
 /** A card shown during an altercation. */
 export type AltercationCard = {
@@ -41,6 +48,13 @@ export type GameAction = {
     opponent?: string;
     /** Altercation: cards the referee showed, in order. */
     cards?: AltercationCard[];
+    /** Outburst: what happened (`player` is the speaker, or 'coach'). */
+    outburst?: OutburstKind;
+    /** Outburst: who it was aimed at, and their side. */
+    target?: string;
+    targetTeam?: 'home' | 'away';
+    /** Half-time team talk: how the coach handled it. */
+    tone?: 'rant' | 'calm' | 'inspire';
 };
 
 export type BallStyle = 'classic' | 'floodlight' | 'arc' | 'comet';

@@ -9,6 +9,7 @@ const VAR_OVERTURN = 0.35;
 const newId = () => Math.random().toString(36).substr(2, 9);
 import { DISSENT_REASONS, RED_REASONS, YELLOW_REASONS, rosterFor } from '../utils/gameUtils';
 import { buildLineup } from '../utils/lineup';
+import { buildMoods, keeperRage, moodKey, pickOutburst, weightedPick } from '../utils/emotions';
 
 export const useGameActions = (
     state: GameState,
@@ -21,10 +22,32 @@ export const useGameActions = (
         const actionTypes = [
             'goal', 'yellow_card', 'red_card', 'penalty', 'foul',
             'substitution', 'injury', 'offside', 'save', 'possession_change',
-            'shot_on_target', 'shot_off_target', 'throw_in', 'bench_card', 'coach_clash'
+            'shot_on_target', 'shot_off_target', 'throw_in', 'bench_card', 'coach_clash', 'outburst'
         ] as const;
 
-        const weights = [5, 8, 2, 3, 15, 8, 5, 10, 12, 20, 12, 10, 14, 2, 1];
+        const team = Math.random() > state.possessionHome / 100 ? 'away' : 'home';
+        const lineup = buildLineup(state.players, state.actions, team);
+
+        // How the side on the ball is feeling shapes what happens next: frustrated sides foul and get
+        // booked, tired sides pick up knocks, confident sides score, cocky players snatch at shots
+        const moods = buildMoods(state.players, state.actions, state.gameTime);
+        const feel = (name: string) => moods.players[moodKey(team, name)];
+        const xi = lineup.onPitch.map(feel).filter(Boolean);
+        const avg = (f: (m: (typeof xi)[number]['mood']) => number) => xi.length ? xi.reduce((t, p) => t + f(p.mood), 0) / xi.length : 50;
+        const frus = avg(m => m.frustration) / 100, energy = avg(m => m.energy) / 100, conf = avg(m => m.confidence) / 100;
+        const count = (e: string) => xi.filter(p => p.emotion === e).length;
+
+        const weights = [
+            5 * (0.75 + conf * 0.5) * (0.85 + energy * 0.3), // goal
+            8 * (0.7 + frus * 1.2),                          // yellow
+            2 * (0.7 + frus * 1.5),                          // red
+            3, 15 * (0.8 + frus),                            // penalty, foul
+            8 * (1 + count('tired') * 0.15),                 // substitution: tired legs get taken off
+            5 * (0.7 + (1 - energy) * 1.2),                  // injury
+            10, 12, 20, 12,
+            10 * (1 + count('cocky') * 0.1),                 // shot off target
+            14, 2, 1, 22,                                    // throw-in, bench card, coach clash, outburst
+        ];
         let random = Math.random() * weights.reduce((a, b) => a + b, 0);
         let typeIndex = 0;
 
@@ -37,8 +60,6 @@ export const useGameActions = (
         }
 
         const type = actionTypes[typeIndex];
-        const team = Math.random() > state.possessionHome / 100 ? 'away' : 'home';
-        const lineup = buildLineup(state.players, state.actions, team);
         const squad = rosterFor(state.players, team);
         const goalkeeper = lineup.goalkeeper || squad[0];
         const subsUsed = team === 'home' ? state.homeSubsUsed : state.awaySubsUsed;
@@ -49,6 +70,46 @@ export const useGameActions = (
         // Only players on the pitch take part
         const outfield = lineup.onPitch.filter(p => p !== goalkeeper);
         const pool = outfield.length > 0 ? outfield : (lineup.onPitch.length > 0 ? lineup.onPitch : squad);
+
+        // Who's involved depends on how they feel
+        const moodWeight = (name: string): number => {
+            const f = feel(name);
+            if (!f) return 1;
+            const m = f.mood;
+            switch (type) {
+                case 'foul': case 'yellow_card': case 'red_card':
+                    return 1 + m.frustration / 25 + (f.emotion === 'aggressive' || f.emotion === 'bully' ? 3 : 0);
+                case 'goal': case 'shot_on_target': return 1 + m.confidence / 40;
+                case 'shot_off_target': return 1 + (f.emotion === 'cocky' ? 3 : 0) + (100 - m.energy) / 50;
+                case 'injury': return 1 + (100 - m.energy) / 25;
+                // Coach takes off the tired, the sulking and anyone on a booking
+                case 'substitution':
+                    return 1 + (100 - m.energy) / 15 + (f.emotion === 'sad' || f.emotion === 'jealous' ? 2 : 0)
+                        + ((lineup.yellows[name] ?? 0) > 0 ? 2 : 0);
+                default: return 1;
+            }
+        };
+
+        // Someone acts on how they feel (or the coach does); nothing if nobody's feeling much
+        if (type === 'outburst') {
+            const ev = pickOutburst(state.players, state.actions, state.gameTime, team);
+            if (!ev) return;
+            dispatch({ type: 'ADD_ACTION', payload: ev });
+            dispatch({ type: 'SET_RECENT_ACTION', payload: ev });
+            setTimeout(() => dispatch({ type: 'SET_RECENT_ACTION', payload: null }), 3000);
+            // A coach who keeps on at the fourth official can end up booked for it
+            const coach = moods.coaches[team];
+            if (ev.outburst === 'protest' && Math.random() < coach.personality.temper * 0.3) {
+                const card: GameAction = {
+                    id: newId(), type: 'bench_card', team, player: 'coach', minute: state.gameTime,
+                    benchCard: 'yellow', reason: 'protesting a decision',
+                };
+                dispatch({ type: 'ADD_ACTION', payload: card });
+                dispatch({ type: 'SET_RECENT_ACTION', payload: card });
+                dispatch({ type: 'HOLD_PLAY' });
+            }
+            return;
+        }
 
         // A substitution needs a free sub and someone on the bench
         if (type === 'substitution' && !canSub) return;
@@ -97,7 +158,10 @@ export const useGameActions = (
         // Keepers make saves, and can occasionally be injured or sent off
         const keeperInvolved = type === 'save'
             || ((type === 'injury' || type === 'red_card') && Math.random() < 0.1);
-        const player = keeperInvolved ? goalkeeper : pickFrom(pool);
+        // Offside: only someone playing up front gets caught beyond the defence (strikers, the #10, centre mids)
+        const forwards = pool.filter(p => (lineup.slot[p] ?? 6) >= 6);
+        const from = type === 'offside' && forwards.length ? forwards : pool;
+        const player = keeperInvolved ? goalkeeper : (weightedPick(from, moodWeight) ?? pickFrom(from));
 
         const action: GameAction = {
             id: Math.random().toString(36).substr(2, 9),
@@ -218,8 +282,11 @@ export const useGameActions = (
         dispatch({ type: 'ADD_ACTION', payload: action });
         dispatch({ type: 'SET_RECENT_ACTION', payload: action });
 
-        // Goal: play stops for the celebration, then a kick-off from the centre spot
+        // Goal: play stops for the celebration, then a kick-off from the centre spot.
+        // The beaten keeper turns on the defence.
         if (type === 'goal') {
+            const rage = keeperRage(state.players, [...state.actions, action], action);
+            if (rage) dispatch({ type: 'ADD_ACTION', payload: rage });
             dispatch({ type: 'HOLD_PLAY' });
             return;
         }

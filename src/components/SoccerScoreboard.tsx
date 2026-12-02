@@ -5,10 +5,11 @@ import { gameReducer, initialState } from '@/store/GameReducer';
 import { useGameActions } from '../hooks/useGameActions';
 import { BallStyle, GameActionType, GameState } from '@/types/game';
 import { getMatchStatus, isGoal } from '@/utils/gameUtils';
+import { teamTalk } from '@/utils/emotions';
 import ScoreDisplay from '@/components/ScoreDisplay';
 import GameEvents from '@/components/GameEvents';
 import MatchTimeline from '@/components/MatchTimeline';
-import Pitch from '@/components/Pitch';
+import Pitch, { freeKickHasWall } from '@/components/Pitch';
 import MatchStats from '@/components/MatchStats';
 
 // Initialize Mirage server
@@ -59,6 +60,8 @@ const STOPPAGE_MS: Partial<Record<GameActionType, [number, number]>> = {
     throw_in: [2100, 900],
 };
 const SUB_MS: [number, number] = [1800, 1400];
+/** Free kick within range: time for the wall to line up, then to watch it jump and the ball fly in. */
+const WALL_FK_MS: [number, number] = [3200, 1600];
  /** Goal: celebration, then players line up for the kick-off, in ms. */
 const CELEBRATE_MS = 3800; // ball hits the net, then the GOAL band (delayed 1.3 s in CSS)
 const KICKOFF_MS = 1300;
@@ -76,11 +79,13 @@ const BALL_STYLES: BallStyle[] = ['classic', 'floodlight', 'arc', 'comet'];
 
 const SoccerScoreboard = () => {
     const [state, dispatch] = useReducer(gameReducer, initialState);
-    const [speed, setSpeed] = useState<number>(1);
+    const [speed, setSpeed] = useState<number>(3); // 3 match minutes per second: easy to follow, not slow
     // Clock stays stopped from a penalty award or substitution until shortly after it plays out
     const stoppage = !!state.pendingStoppage || state.stoppageDone;
-    const lastAction = state.actions[state.actions.length - 1];
+    // Outbursts don't stop play, so stoppage timing follows the last play event
+    const lastAction = state.actions.findLast(a => a.type !== 'outburst');
     const lastType = lastAction?.type;
+    const lastWallKick = !!lastAction && freeKickHasWall(lastAction, state.actions, state.homeRightFirst);
     const lastIsGoal = !!lastAction && isGoal(lastAction);
     const { generateGameAction } = useGameActions(state, dispatch);
     const status = getMatchStatus(state);
@@ -102,6 +107,10 @@ const SoccerScoreboard = () => {
                 const currentTime = state.gameTime;
 
                 if (currentTime === 45) {
+                    // Each coach gives a team talk in the dressing room; it carries into the second half
+                    for (const side of ['home', 'away'] as const) {
+                        dispatch({ type: 'ADD_ACTION', payload: teamTalk(state.players, state.actions, side) });
+                    }
                     dispatch({ type: 'SET_HALFTIME', payload: true });
                     dispatch({ type: 'SET_PLAYING', payload: false });
                     dispatch({ type: 'UPDATE_TIME', payload: currentTime + 1 });
@@ -125,13 +134,17 @@ const SoccerScoreboard = () => {
         }
 
         return () => clearInterval(interval);
-    }, [state.isPlaying, state.isHalftime, state.gameTime, state.addedTime, generateGameAction, speed, stoppage]);
+    }, [state.isPlaying, state.isHalftime, state.gameTime, state.addedTime, state.players, state.actions, generateGameAction, speed, stoppage]);
 
     // Stoppage: players line up for the penalty / walk to the touchline, then it plays out
     useEffect(() => {
         if (!state.pendingStoppage) return;
-        const t = setTimeout(() => dispatch({ type: 'COMPLETE_STOPPAGE' }), stoppageMs(state.pendingStoppage.type)[0]);
+        // A free kick within range takes longer: the wall lines up and the box fills before it's taken
+        const ms = freeKickHasWall(state.pendingStoppage, state.actions, state.homeRightFirst) ? WALL_FK_MS[0] : stoppageMs(state.pendingStoppage.type)[0];
+        const t = setTimeout(() => dispatch({ type: 'COMPLETE_STOPPAGE' }), ms);
         return () => clearTimeout(t);
+        // only a new stoppage restarts the timer
+        // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [state.pendingStoppage]);
 
     // ...and the result shows for a moment before play restarts
@@ -140,9 +153,9 @@ const SoccerScoreboard = () => {
         if (!state.stoppageDone) return;
         const t = lastIsGoal && !state.kickoffSetup
             ? setTimeout(() => dispatch({ type: 'GOAL_KICKOFF' }), CELEBRATE_MS)
-            : setTimeout(() => dispatch({ type: 'PLAY_ON' }), lastIsGoal ? KICKOFF_MS : stoppageMs(lastType)[1]);
+            : setTimeout(() => dispatch({ type: 'PLAY_ON' }), lastIsGoal ? KICKOFF_MS : lastWallKick ? WALL_FK_MS[1] : stoppageMs(lastType)[1]);
         return () => clearTimeout(t);
-    }, [state.stoppageDone, state.kickoffSetup, lastType, lastIsGoal]);
+    }, [state.stoppageDone, state.kickoffSetup, lastType, lastIsGoal, lastWallKick]);
 
     // Half-time break, then the second half starts at 46'
     useEffect(() => {

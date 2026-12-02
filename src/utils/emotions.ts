@@ -1,0 +1,489 @@
+import { GameAction, OutburstKind } from '../types/game';
+import { Side, TEAMS, isGoal, otherSide, rosterFor, seeded, surname } from './gameUtils';
+import { XI_SIZE, buildLineup } from './lineup';
+
+/**
+ * Emotions: every player and coach has a fixed personality (seeded from their name) and a mood that
+ * the match pushes around. Like buildLineup, moods are worked out by replaying the events in order,
+ * so they're the same on every render and need nothing extra in the game state.
+ */
+
+const SIDES: Side[] = ['home', 'away'];
+const clamp100 = (v: number) => Math.max(0, Math.min(100, v));
+/** Eases a value back toward its resting level over `dt` minutes (`keep` = share left after one minute). */
+const settle = (v: number, rest: number, keep: number, dt: number) => rest + (v - rest) * keep ** dt;
+
+// ── Players ──
+
+export type Emotion = 'tired' | 'cocky' | 'aggressive' | 'jealous' | 'sad' | 'joker' | 'bully';
+
+export const EMOTION_ICON: Record<Emotion, string> = {
+    tired: '💤', cocky: '😏', aggressive: '😤', jealous: '😒', sad: '😢', joker: '😜', bully: '😠',
+};
+export const EMOTION_LABEL: Record<Emotion, string> = {
+    tired: 'exhausted', cocky: 'cocky', aggressive: 'fuming', jealous: 'jealous', sad: 'down', joker: 'joking around', bully: 'bullying',
+};
+
+/** Fixed traits, 0–1. */
+export type Personality = {
+    ego: number; temper: number; humor: number; dominance: number; sensitivity: number; stamina: number;
+};
+/** Changes through the match, 0–100. `jealousOf` = the teammate they're jealous of. */
+export type Mood = {
+    energy: number; confidence: number; frustration: number; happiness: number; jealousy: number; jealousOf?: string;
+};
+export type PlayerFeeling = {
+    side: Side; name: string; personality: Personality; mood: Mood;
+    emotion: Emotion | null; intensity: number; onPitch: boolean;
+};
+
+export const personalityFor = (name: string): Personality => ({
+    ego: seeded(name, 101), temper: seeded(name, 102), humor: seeded(name, 103),
+    dominance: seeded(name, 104), sensitivity: seeded(name, 105), stamina: seeded(name, 106),
+});
+
+/** Where confidence, frustration and happiness start and drift back to. */
+const restFor = (p: Personality) => ({ confidence: 45 + p.ego * 30, frustration: p.temper * 15, happiness: 48 + p.humor * 22 });
+
+/** The strongest emotion showing right now, if any, with how strongly (roughly 0–100). */
+export const emotionOf = (p: Personality, m: Mood, onPitch = true): { emotion: Emotion; intensity: number } | null => {
+    const options: [Emotion, number][] = [];
+    if (onPitch && m.energy < 30) options.push(['tired', 100 - m.energy]);
+    if (m.frustration > 60 && p.temper > 0.45) options.push(['aggressive', m.frustration + p.temper * 10]);
+    if (m.jealousy > 35 && m.jealousOf) options.push(['jealous', m.jealousy + 20]);
+    if (m.confidence > 76 && p.ego > 0.55) options.push(['cocky', m.confidence]);
+    if (m.happiness < 30) options.push(['sad', 100 - m.happiness]);
+    if (onPitch && p.dominance > 0.7 && m.confidence > 60 && m.frustration > 25) options.push(['bully', 50 + m.frustration / 2]);
+    if (m.happiness > 68 && p.humor > 0.65) options.push(['joker', m.happiness]);
+    if (options.length === 0) return null;
+    const [emotion, intensity] = options.reduce((a, b) => (b[1] > a[1] ? b : a));
+    return { emotion, intensity };
+};
+
+// ── Coaches ──
+
+export type CoachPersonality = {
+    temper: number; calm: number; ego: number; motivator: number; tactician: number; showman: number;
+};
+export type CoachMood = { stress: number; confidence: number; frustration: number; happiness: number };
+export type CoachFeeling = { side: Side; personality: CoachPersonality; mood: CoachMood; sentOff: boolean };
+
+/** Seeded from the club and the squad, so each match's coaches can differ. */
+export const coachPersonalityFor = (players: string[], side: Side): CoachPersonality => {
+    const id = `coach:${TEAMS[side].code}:${rosterFor(players, side)[0] ?? ''}`;
+    return {
+        temper: seeded(id, 201), calm: seeded(id, 202), ego: seeded(id, 203),
+        motivator: seeded(id, 204), tactician: seeded(id, 205), showman: seeded(id, 206),
+    };
+};
+const coachRest = (p: CoachPersonality) => ({ stress: 15 + (1 - p.calm) * 15, frustration: p.temper * 10 });
+
+/** Where the coach is in the technical area, and what they're doing. */
+export type CoachStance = 'sit' | 'stand' | 'pace' | 'shout' | 'argue' | 'celebrate' | 'dejected';
+
+export const COACH_STANCE_LABEL: Record<CoachStance, string> = {
+    sit: 'sitting calmly', stand: 'watching from the line', pace: 'pacing the technical area', shout: 'shouting instructions',
+    argue: 'arguing with the fourth official', celebrate: 'celebrating', dejected: 'head in hands',
+};
+export const COACH_STANCE_ICON: Partial<Record<CoachStance, string>> = {
+    pace: '😬', shout: '📣', argue: '😡', celebrate: '🙌', dejected: '😩',
+};
+
+export const coachSentOff = (actions: GameAction[], side: Side) => {
+    const shown: ('yellow' | 'red')[] = [];
+    for (const a of actions) {
+        if (a.type === 'bench_card' && a.team === side && a.player === 'coach' && a.benchCard) shown.push(a.benchCard);
+        if (a.type === 'coach_clash') for (const c of a.cards ?? []) if (c.team === side) shown.push(c.card);
+    }
+    return shown.includes('red') || shown.filter(c => c === 'yellow').length >= 2;
+};
+
+// ── Replay ──
+
+export type MoodBook = { players: Record<string, PlayerFeeling>; coaches: Record<Side, CoachFeeling> };
+export const moodKey = (side: Side, name: string) => `${side}:${name}`;
+
+type Entry = { side: Side; name: string; p: Personality; m: Mood; enteredAt: number | null; leftAt: number | null };
+type Delta = Partial<Record<'confidence' | 'frustration' | 'happiness' | 'jealousy', number>>;
+type CoachDelta = Partial<Record<keyof CoachMood, number>>;
+
+/** A mistake the coach (or a teammate) might yell about. */
+const isMistake = (a: GameAction) =>
+    a.type === 'shot_off_target' || a.type === 'offside' || a.type === 'foul' || a.type === 'yellow_card'
+    || (a.type === 'penalty' && a.subAction !== 'scored') || (a.type === 'goal' && !!a.disallowed);
+
+/** Replays the match up to minute `now` and returns every player's and coach's feelings. */
+export const buildMoods = (players: string[], actions: GameAction[], now: number): MoodBook => {
+    const book: Record<string, Entry> = {};
+    for (const side of SIDES) {
+        rosterFor(players, side).forEach((name, i) => {
+            const p = personalityFor(name);
+            const r = restFor(p);
+            book[moodKey(side, name)] = {
+                side, name, p, enteredAt: i < XI_SIZE ? 0 : null, leftAt: null,
+                m: { energy: 100, confidence: r.confidence, frustration: r.frustration, happiness: r.happiness, jealousy: 0 },
+            };
+        });
+    }
+    const coaches = {} as Record<Side, { p: CoachPersonality; m: CoachMood }>;
+    for (const side of SIDES) {
+        const p = coachPersonalityFor(players, side);
+        const r = coachRest(p);
+        coaches[side] = { p, m: { stress: r.stress, confidence: 50, frustration: r.frustration, happiness: 50 } };
+    }
+
+    const get = (side: Side, name: string | undefined) => (name ? book[moodKey(side, name)] : undefined);
+    const add = (e: Entry | undefined, d: Delta) => {
+        if (!e) return;
+        for (const k of Object.keys(d) as (keyof Delta)[]) e.m[k] = clamp100(e.m[k] + (d[k] ?? 0));
+    };
+    const addCoach = (side: Side, d: CoachDelta) => {
+        const m = coaches[side].m;
+        for (const k of Object.keys(d) as (keyof CoachMood)[]) m[k] = clamp100(m[k] + (d[k] ?? 0));
+    };
+    const onPitch = (side: Side, upTo: number) =>
+        buildLineup(players, actions.slice(0, upTo), side).onPitch.map(n => get(side, n)).filter((e): e is Entry => !!e);
+
+    const decay = (dt: number) => {
+        if (dt <= 0) return;
+        for (const e of Object.values(book)) {
+            const r = restFor(e.p);
+            e.m.confidence = settle(e.m.confidence, r.confidence, 0.985, dt);
+            e.m.happiness = settle(e.m.happiness, r.happiness, 0.985, dt);
+            e.m.frustration = settle(e.m.frustration, r.frustration, 0.95, dt);
+            e.m.jealousy = settle(e.m.jealousy, 0, 0.96, dt);
+            if (e.m.jealousy < 5) e.m.jealousOf = undefined;
+        }
+        for (const side of SIDES) {
+            const { p, m } = coaches[side];
+            const r = coachRest(p);
+            m.stress = settle(m.stress, r.stress, 0.97, dt);
+            m.frustration = settle(m.frustration, r.frustration, 0.95, dt);
+            m.happiness = settle(m.happiness, 50, 0.985, dt);
+            m.confidence = settle(m.confidence, 50, 0.985, dt);
+        }
+    };
+
+    const score: Record<Side, number> = { home: 0, away: 0 };
+    let clock = 0;
+    actions.forEach((a, i) => {
+        if (a.minute > clock) { decay(a.minute - clock); clock = a.minute; }
+        const side = a.team, other = otherSide(side);
+        const me = get(side, a.player);
+
+        // Who's on the pitch changes: subs start their clock, players going off stop theirs
+        if (a.replacementPlayer) {
+            const sub = get(side, a.replacementPlayer);
+            if (sub) { sub.enteredAt = a.minute; add(sub, { happiness: 15, confidence: 5 }); }
+            if (me) me.leftAt = a.minute;
+        }
+
+        if (isGoal(a)) {
+            score[side]++;
+            add(me, { confidence: 25, happiness: 20, frustration: -15 });
+            for (const t of onPitch(side, i)) {
+                if (t === me) continue;
+                add(t, { happiness: 12, frustration: -8 });
+                // Big egos and sensitive types don't love someone else getting the glory
+                const envy = t.p.ego > 0.6 || t.p.sensitivity > 0.65 ? 12 + t.p.ego * 20 : 0;
+                if (envy && t.m.jealousy + envy > 20) { add(t, { jealousy: envy }); t.m.jealousOf = a.player; }
+            }
+            for (const o of onPitch(other, i)) add(o, { happiness: -12, frustration: 14, confidence: -5 });
+            // The beaten keeper takes it personally
+            add(get(other, buildLineup(players, actions.slice(0, i), other).goalkeeper), { confidence: -15, frustration: 25 });
+            addCoach(side, { happiness: 22, stress: -12, confidence: 10, frustration: -10 });
+            addCoach(other, { happiness: -18, stress: 18, frustration: 12, confidence: -10 });
+        }
+
+        switch (a.type) {
+            case 'goal':
+                if (a.disallowed) {
+                    add(me, { frustration: 25, confidence: -5 });
+                    for (const t of onPitch(side, i)) add(t, { frustration: 8 });
+                    addCoach(side, { frustration: 25, stress: 8 });
+                    addCoach(other, { happiness: 10, stress: -8 });
+                }
+                break;
+            case 'penalty':
+                addCoach(other, { frustration: 15, stress: 10 });
+                if (a.subAction !== 'scored') {
+                    add(me, { confidence: -20, frustration: 15, happiness: -8 });
+                    addCoach(side, { frustration: 10 });
+                }
+                if (a.subAction === 'blocked') add(get(other, buildLineup(players, actions.slice(0, i), other).goalkeeper), { confidence: 20 });
+                break;
+            case 'shot_on_target': add(me, { confidence: 3 }); break;
+            case 'shot_off_target':
+                add(me, { confidence: me && me.p.ego > 0.6 ? -2 : -6, frustration: 8 });
+                addCoach(side, { frustration: 4 });
+                break;
+            case 'save': add(me, { confidence: 12 }); break;
+            case 'possession_change': add(me, { confidence: 4 }); break;
+            case 'offside': add(me, { frustration: 9 }); addCoach(side, { frustration: 4 }); break;
+            case 'foul': add(me, { frustration: 10 }); break;
+            case 'yellow_card': add(me, { frustration: 14, happiness: -5 }); addCoach(side, { frustration: 10 }); break;
+            case 'red_card':
+                add(me, { frustration: 25, happiness: -25 });
+                if (me) me.leftAt = a.minute;
+                addCoach(side, { frustration: 20, stress: 12 });
+                break;
+            case 'altercation':
+                add(me, { frustration: 22 });
+                add(get(other, a.opponent), { frustration: 22 });
+                for (const c of a.cards ?? []) {
+                    add(get(c.team, c.player), { frustration: 10 });
+                    addCoach(c.team, { frustration: c.card === 'red' ? 20 : 10 });
+                }
+                break;
+            case 'substitution':
+                // Hooked: nobody likes it, big egos sulk about it
+                add(me, { happiness: -18, frustration: me && me.p.ego > 0.6 ? 15 : 0 });
+                break;
+            case 'injury': add(me, { happiness: -25 }); if (me) me.leftAt = a.minute; break;
+            case 'coach_clash': addCoach('home', { frustration: 15 }); addCoach('away', { frustration: 15 }); break;
+            case 'bench_card': if (a.player === 'coach') addCoach(side, { frustration: 12 }); break;
+            case 'outburst': {
+                const tSide = a.targetTeam ?? side;
+                const t = get(tSide, a.target);
+                switch (a.outburst) {
+                    case 'yell':
+                    case 'blame':
+                        add(t, t && t.p.temper > 0.6 ? { confidence: -10, frustration: 15 }
+                            : t && t.p.sensitivity > 0.6 ? { confidence: -10, happiness: -12 } : { confidence: -10 });
+                        add(me, { frustration: -10 }); // got it off their chest
+                        break;
+                    case 'trash': add(t, { frustration: 8 + (t?.p.temper ?? 0) * 10 }); add(me, { confidence: 4 }); break;
+                    case 'joke':
+                        add(t, { frustration: 5 });
+                        for (const m of onPitch(side, i)) if (m !== me) add(m, { happiness: 5 });
+                        break;
+                    case 'bully': add(t, { confidence: -16, happiness: -10 }); add(me, { confidence: 5 }); break;
+                    case 'sulk': add(me, { happiness: -5 }); break;
+                    case 'showboat':
+                        add(me, { confidence: 6 });
+                        for (const o of onPitch(other, i)) add(o, { frustration: 6 });
+                        break;
+                    case 'rant':
+                        add(t, t && t.p.temper > 0.6 ? { confidence: -12, frustration: 12 }
+                            : t && t.p.sensitivity > 0.6 ? { confidence: -12, happiness: -12 } : { confidence: -12 });
+                        addCoach(side, { frustration: -15, stress: -5 });
+                        break;
+                    case 'encourage': add(t, { confidence: 15, happiness: 10, frustration: -10 }); break;
+                    case 'protest': addCoach(side, { frustration: -10 }); break;
+                    case 'teamtalk':
+                        for (const m of onPitch(side, i)) {
+                            if (a.tone === 'rant') add(m, m.p.sensitivity > 0.6 ? { confidence: -12, happiness: -10, frustration: 8 } : { confidence: -6, frustration: 8 });
+                            else if (a.tone === 'inspire') add(m, { confidence: 12, happiness: 12, frustration: -12 });
+                            else add(m, { frustration: -25 });
+                        }
+                        break;
+                }
+                break;
+            }
+        }
+    });
+    decay(now - clock);
+
+    const players_: Record<string, PlayerFeeling> = {};
+    const lineups = { home: buildLineup(players, actions, 'home'), away: buildLineup(players, actions, 'away') };
+    for (const e of Object.values(book)) {
+        // Tiredness: minutes on the pitch, faster for low stamina; half-time gives a little back
+        if (e.enteredAt !== null) {
+            const end = Math.min(now, e.leftAt ?? now);
+            const played = Math.max(0, end - e.enteredAt);
+            const recovery = e.enteredAt <= 45 && end > 45 ? 12 : 0;
+            e.m.energy = clamp100(100 - played * (0.5 + (1 - e.p.stamina) * 0.55) + recovery);
+        }
+        const on = lineups[e.side].onPitch.includes(e.name);
+        const em = emotionOf(e.p, e.m, on);
+        players_[moodKey(e.side, e.name)] = {
+            side: e.side, name: e.name, personality: e.p, mood: { ...e.m }, onPitch: on,
+            emotion: em?.emotion ?? null, intensity: em?.intensity ?? 0,
+        };
+    }
+
+    const coachOut = {} as Record<Side, CoachFeeling>;
+    for (const side of SIDES) {
+        const { p, m } = coaches[side];
+        const diff = score[side] - score[otherSide(side)];
+        // The scoreline and the clock weigh on top of what's happened
+        let stress = m.stress;
+        if (diff < 0) stress += 14 * Math.min(3, -diff);
+        if (Math.abs(diff) <= 1 && now >= 70) stress += (Math.min(now, 90) - 70) * 1.3;
+        if (diff >= 2) stress -= 15;
+        stress *= 1.2 - p.calm * 0.4;
+        coachOut[side] = {
+            side, personality: p, sentOff: coachSentOff(actions, side),
+            mood: { ...m, stress: clamp100(stress), happiness: clamp100(m.happiness + (diff < 0 ? 10 * diff : 0)) },
+        };
+    }
+    return { players: players_, coaches: coachOut };
+};
+
+/** How the coach is behaving, given their mood and what just happened (if it just happened). */
+export const coachStance = (c: CoachFeeling, recent?: GameAction): CoachStance => {
+    const { personality: p, mood: m, side } = c;
+    if (recent) {
+        if (isGoal(recent)) return recent.team === side ? 'celebrate' : 'dejected';
+        if (recent.type === 'outburst' && recent.player === 'coach' && recent.team === side) {
+            return recent.outburst === 'protest' ? 'argue' : recent.outburst === 'teamtalk' ? 'stand' : 'shout';
+        }
+        if (recent.type === 'goal' && recent.disallowed) return recent.team === side ? 'argue' : 'celebrate';
+        const againstUs = (recent.team === side && (recent.type === 'yellow_card' || recent.type === 'red_card'))
+            || (recent.team !== side && recent.type === 'penalty')
+            || (recent.type === 'altercation' && (recent.cards ?? []).some(k => k.team === side));
+        if (againstUs) return m.frustration > 35 && p.temper > 0.45 ? 'argue' : 'shout';
+        if (recent.team === side && isMistake(recent)) return p.temper > 0.6 ? 'shout' : 'stand';
+    }
+    if (m.happiness < 20) return 'dejected';
+    if (m.stress >= 55) return 'pace';
+    if (m.stress < 30 && p.calm > 0.45) return 'sit';
+    return 'stand';
+};
+
+// ── Generating outbursts ──
+
+const newId = () => Math.random().toString(36).slice(2, 11);
+type Rand = () => number;
+const pick = <T,>(list: T[], rand: Rand) => list[Math.floor(rand() * list.length)];
+/** Weighted random pick: higher weight, more likely. */
+export const weightedPick = <T,>(list: T[], weight: (t: T) => number, rand: Rand = Math.random): T | undefined => {
+    const ws = list.map(t => Math.max(0, weight(t)));
+    let r = rand() * ws.reduce((a, b) => a + b, 0);
+    for (let i = 0; i < list.length; i++) { r -= ws[i]; if (r <= 0 && ws[i] > 0) return list[i]; }
+    return list[list.length - 1];
+};
+
+/**
+ * An emotional moment for one side, from whoever is feeling the most: a player acting on their
+ * emotion, or the coach reacting from the touchline. Null if nobody's feeling much.
+ */
+export const pickOutburst = (players: string[], actions: GameAction[], minute: number, side: Side, rand: Rand = Math.random): GameAction | null => {
+    const book = buildMoods(players, actions, minute);
+    const other = otherSide(side);
+    const L = buildLineup(players, actions, side), O = buildLineup(players, actions, other);
+    const feel = (s: Side, n: string) => book.players[moodKey(s, n)];
+    const mates = L.onPitch.map(n => feel(side, n)).filter(Boolean);
+    const opps = O.onPitch.map(n => feel(other, n)).filter(Boolean);
+    const base = { id: newId(), type: 'outburst' as const, team: side, minute };
+    const make = (player: string, outburst: OutburstKind, target?: PlayerFeeling): GameAction =>
+        ({ ...base, player, outburst, ...(target ? { target: target.name, targetTeam: target.side } : {}) });
+
+    // The coach's options
+    const coach = book.coaches[side];
+    const mistake = [...actions].reverse().find(a => a.team === side && a.minute >= minute - 3 && isMistake(a) && L.onPitch.includes(a.player));
+    const shaky = mates.filter(f => f.mood.confidence < 40).sort((a, b) => a.mood.confidence - b.mood.confidence)[0];
+    type Option = { weight: number; make: () => GameAction };
+    const options: Option[] = [];
+    if (!coach.sentOff) {
+        const cp = coach.personality, cm = coach.mood;
+        if (mistake && cp.temper > 0.5) options.push({ weight: cm.frustration + cp.temper * 40, make: () => make('coach', 'rant', feel(side, mistake.player)) });
+        if (cm.frustration > 45 && cp.temper > 0.4) options.push({ weight: cm.frustration, make: () => make('coach', 'protest') });
+        if (shaky && cp.motivator > 0.55) options.push({ weight: 40 + cp.motivator * 30, make: () => make('coach', 'encourage', shaky) });
+    }
+
+    // Each player with a strong enough emotion acts on it
+    for (const f of mates) {
+        if (!f.emotion) continue;
+        const others = mates.filter(m => m !== f);
+        const mistakeBy = mistake && mistake.player !== f.name ? feel(side, mistake.player) : undefined;
+        const act = (): GameAction => {
+            switch (f.emotion) {
+                case 'aggressive':
+                    return rand() < 0.6 && others.length ? make(f.name, 'yell', mistakeBy ?? pick(others, rand)) : make(f.name, 'trash', pick(opps, rand));
+                case 'cocky': return make(f.name, rand() < 0.5 ? 'trash' : 'showboat', pick(opps, rand));
+                case 'joker': return make(f.name, 'joke', pick(opps, rand));
+                case 'bully': {
+                    const victims = rand() < 0.5 && others.length ? others : opps;
+                    return make(f.name, 'bully', [...victims].sort((a, b) => a.mood.confidence - b.mood.confidence)[0]);
+                }
+                case 'jealous': return make(f.name, 'sulk', f.mood.jealousOf ? feel(side, f.mood.jealousOf) : undefined);
+                case 'sad': return make(f.name, 'sulk');
+                default: return make(f.name, 'tired');
+            }
+        };
+        options.push({ weight: f.intensity, make: act });
+    }
+
+    // Characters act up even when calm: natural jokers, big egos, enforcers and hotheads
+    for (const f of mates) {
+        if (f.emotion) continue;
+        const { humor, ego, dominance, temper } = f.personality;
+        const others = mates.filter(m => m !== f);
+        if (humor > 0.75) options.push({ weight: 12 + humor * 10, make: () => make(f.name, 'joke', pick(opps, rand)) });
+        if (ego > 0.8) options.push({ weight: 10 + ego * 10, make: () => make(f.name, 'trash', pick(opps, rand)) });
+        if (dominance > 0.85 && others.length) options.push({ weight: 8, make: () => make(f.name, 'bully', pick(others, rand)) });
+        if (temper > 0.8 && mistake && mistake.player !== f.name) options.push({ weight: 15, make: () => make(f.name, 'yell', feel(side, mistake.player)) });
+    }
+    // A coach barking at a player who just made a mistake, even a calm one now and then
+    if (!coach.sentOff && mistake && coach.personality.temper <= 0.5) {
+        options.push({ weight: 8, make: () => make('coach', coach.personality.motivator > 0.5 ? 'encourage' : 'rant', feel(side, mistake.player)) });
+    }
+    if (options.length === 0) return null;
+    return weightedPick(options, o => o.weight, rand)!.make();
+};
+
+/**
+ * The keeper who's just been beaten loses it with the defenders in front of them. Seeded from the goal,
+ * so the reducer can add it (penalties, VAR) as well as the event generator.
+ */
+export const keeperRage = (players: string[], actions: GameAction[], goal: GameAction): GameAction | null => {
+    const side = otherSide(goal.team);
+    const L = buildLineup(players, actions, side);
+    if (!L.goalkeeper) return null;
+    const defenders = L.onPitch.filter(n => n !== L.goalkeeper && (L.slot[n] ?? 6) <= 5);
+    const pool = defenders.length ? defenders : L.onPitch.filter(n => n !== L.goalkeeper);
+    const target = pool[Math.floor(seeded(goal.id, 41) * pool.length)];
+    return {
+        id: `${goal.id}-gk`, type: 'outburst', outburst: 'blame', team: side, player: L.goalkeeper, minute: goal.minute,
+        ...(target ? { target, targetTeam: side } : {}),
+    };
+};
+
+/** Half-time team talk: a rant if they're losing and the coach has a temper, a lift from a motivator, otherwise calm. */
+export const teamTalk = (players: string[], actions: GameAction[], side: Side): GameAction => {
+    const book = buildMoods(players, actions, 45);
+    const c = book.coaches[side];
+    const scored = (s: Side) => actions.filter(a => a.team === s && isGoal(a)).length;
+    const losing = scored(side) < scored(otherSide(side));
+    const tone = losing && c.personality.temper > 0.55 ? 'rant'
+        : c.personality.motivator > 0.5 ? 'inspire' : 'calm';
+    return { id: newId(), type: 'outburst', outburst: 'teamtalk', tone, team: side, player: 'coach', minute: 45 };
+};
+
+// ── What they say (speech bubbles) ──
+
+const SPEECH: Record<OutburstKind, string[]> = {
+    yell: ['PASS THE BALL!', 'Wake up, {t}!', 'What was that?!', 'Track back, {t}!'],
+    trash: ['Is that all you got?', "You're in my pocket.", 'Too slow, {t}!', "Can't even see you."],
+    joke: ['Nice touch… for a goalkeeper 😂', 'Did you get those boots today?', 'Mind the grass, {t}!'],
+    bully: ['Out of my way.', 'Do your job, {t}!', "Don't look at me, {t}."],
+    sulk: ['…', 'Whatever.', 'Oh, give it to {t} again then.'],
+    tired: ['*gasp*', "I'm done…", 'Legs have gone…'],
+    showboat: ['Watch this.', 'Olé!'],
+    rant: ['{t}! What are you doing?!', 'TRACK BACK!', 'Concentrate, {t}!'],
+    encourage: ['Head up, {t}!', 'Go again!', "Keep going, you've got this!"],
+    protest: ['Are you blind?!', "That's never a card!", 'Come on, ref!'],
+    teamtalk: [''],
+    blame: ['WHO WAS MARKING?!', 'Wake up, {t}!', 'Do your job, {t}!', '{t}! Where were you?!'],
+};
+const STANCE_SPEECH: Partial<Record<CoachStance, string[]>> = {
+    argue: ['Ref!? Come on!', 'Never!', 'Look at the replay!'],
+    shout: ['Push up!', 'Keep it tight!', 'Switch it!'],
+    celebrate: ['YES!', 'Get in!', 'Come on!'],
+};
+
+/** What the speaker says in their bubble. */
+export const speechFor = (a: GameAction) => {
+    const lines = SPEECH[a.outburst ?? 'sulk'];
+    // Lines naming someone need a target; sulks with a target are jealousy
+    const usable = a.outburst === 'sulk'
+        ? lines.filter(l => l.includes('{t}') === !!a.target)
+        : lines.filter(l => !l.includes('{t}') || a.target);
+    const line = usable[Math.floor(seeded(a.id, 31) * usable.length)] ?? '';
+    return line.replace('{t}', a.target ? surname(a.target) : '');
+};
+export const stanceSpeech = (stance: CoachStance, seed: string) => {
+    const lines = STANCE_SPEECH[stance];
+    return lines ? lines[Math.floor(seeded(seed, 33) * lines.length)] : null;
+};

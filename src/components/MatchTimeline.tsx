@@ -96,7 +96,9 @@ const MatchTimeline: React.FC<MatchTimelineProps> = ({ state }) => {
                             return (
                                 <g key={l.id}>
                                     <line x1={cx} x2={cx} y1={MID} y2={MID + dir * 44} stroke={color} strokeWidth="3" />
-                                    <circle cx={cx} cy={MID + dir * 48} r="7" fill="var(--paper)" stroke={color} strokeWidth="3" />
+                                    {/* Same mark as the legend: light disc, dark ring, light rim */}
+                                    <circle cx={cx} cy={MID + dir * 48} r="7.5" fill="var(--ink)" />
+                                    <circle cx={cx} cy={MID + dir * 48} r="5" fill="var(--ink)" stroke="var(--paper)" strokeWidth="2" />
                                 </g>
                             );
                         }
