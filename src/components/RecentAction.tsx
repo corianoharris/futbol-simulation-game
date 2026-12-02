@@ -12,7 +12,7 @@ const TITLE: Record<GameActionType, string> = {
     substitution: 'Substitution', injury: 'Injury', offside: 'Offside', save: 'Save', possession_change: 'Turnover',
     shot_on_target: 'On target', shot_off_target: 'Off target', throw_in: 'Throw-in', goal_kick: 'Goal kick',
     free_kick: 'Free kick', keeper_release: 'Keeper', altercation: 'Flashpoint', bench_card: 'Touchline', coach_clash: 'Touchline clash',
-    outburst: 'Heat of the moment',
+    outburst: 'Heat of the moment', tactics: 'Tactics',
 };
 /** Outbursts get their own heading. */
 const OUTBURST_TITLE: Record<string, string> = {

@@ -33,7 +33,7 @@ export const seeded = (id: string, salt = 0) =>
 const choose = <T,>(id: string, items: T[], salt = 0) => items[Math.floor(seeded(id, salt) * items.length)];
 
 export type EventKind =
-    'goal' | 'yellow' | 'red' | 'shot' | 'save' | 'sub' | 'injury' | 'corner' | 'foul' | 'offside' | 'poss' | 'throw' | 'var' | 'altercation' | 'mood';
+    'goal' | 'yellow' | 'red' | 'shot' | 'save' | 'sub' | 'injury' | 'corner' | 'foul' | 'offside' | 'poss' | 'throw' | 'var' | 'altercation' | 'mood' | 'tactics';
 
 /** A card from an altercation, with second yellows already worked out. */
 export type LineCard = { team: Side; player: string; red: boolean; secondYellow: boolean };
@@ -177,6 +177,12 @@ export const buildCommentary = (actions: GameAction[]): CommentaryLine[] =>
                     ? `${who} is sent to the stands for ${a.reason ?? 'dissent'}!`
                     : `${who} is booked for ${a.reason ?? 'dissent'}.`, { bench: true });
             }
+            case 'tactics':
+                return line('tactics', a.reason === 'chasing'
+                    ? `${code} switch to a ${a.formation}, throwing bodies forward.`
+                    : a.reason === 'protecting'
+                        ? `${code} go to a ${a.formation} to protect the lead.`
+                        : `${code} line up in a ${a.formation}.`, { bench: true });
             case 'outburst':
             {
                 const t = a.target ? surname(a.target) : '';

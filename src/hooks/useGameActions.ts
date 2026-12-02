@@ -9,7 +9,8 @@ const VAR_OVERTURN = 0.35;
 const newId = () => Math.random().toString(36).substr(2, 9);
 import { DISSENT_REASONS, RED_REASONS, YELLOW_REASONS, rosterFor } from '../utils/gameUtils';
 import { buildLineup } from '../utils/lineup';
-import { buildMoods, keeperRage, moodKey, pickOutburst, weightedPick } from '../utils/emotions';
+import { buildMoods, keeperRage, moodKey, pickOutburst, tacticalChange, weightedPick } from '../utils/emotions';
+import { formationOf, isForward, roleOf } from '../utils/formations';
 
 export const useGameActions = (
     state: GameState,
@@ -27,6 +28,15 @@ export const useGameActions = (
 
         const team = Math.random() > state.possessionHome / 100 ? 'away' : 'home';
         const lineup = buildLineup(state.players, state.actions, team);
+
+        // Now and then a coach changes the shape: chasing the game, or protecting a lead
+        const change = tacticalChange(state.players, state.actions, state.gameTime, team);
+        if (change) {
+            dispatch({ type: 'ADD_ACTION', payload: change });
+            dispatch({ type: 'SET_RECENT_ACTION', payload: change });
+            setTimeout(() => dispatch({ type: 'SET_RECENT_ACTION', payload: null }), 3000);
+            return;
+        }
 
         // How the side on the ball is feeling shapes what happens next: frustrated sides foul and get
         // booked, tired sides pick up knocks, confident sides score, cocky players snatch at shots
@@ -159,7 +169,8 @@ export const useGameActions = (
         const keeperInvolved = type === 'save'
             || ((type === 'injury' || type === 'red_card') && Math.random() < 0.1);
         // Offside: only someone playing up front gets caught beyond the defence (strikers, the #10, centre mids)
-        const forwards = pool.filter(p => (lineup.slot[p] ?? 6) >= 6);
+        const shape = formationOf(state.actions, team);
+        const forwards = pool.filter(p => isForward(roleOf(shape, lineup.slot[p])));
         const from = type === 'offside' && forwards.length ? forwards : pool;
         const player = keeperInvolved ? goalkeeper : (weightedPick(from, moodWeight) ?? pickFrom(from));
 

@@ -1,6 +1,8 @@
 import { GameAction, OutburstKind } from '../types/game';
 import { Side, TEAMS, isGoal, otherSide, rosterFor, seeded, surname } from './gameUtils';
 import { XI_SIZE, buildLineup } from './lineup';
+import { ATTACKING, DEFENSIVE, FORMATIONS, formationOf, isDefender, roleOf } from './formations';
+import type { FormationName } from '../types/game';
 
 /**
  * Emotions: every player and coach has a fixed personality (seeded from their name) and a mood that
@@ -325,6 +327,8 @@ export const coachStance = (c: CoachFeeling, recent?: GameAction): CoachStance =
     const { personality: p, mood: m, side } = c;
     if (recent) {
         if (isGoal(recent)) return recent.team === side ? 'celebrate' : 'dejected';
+        // Changing the shape: out on the touchline, waving the players into position
+        if (recent.type === 'tactics' && recent.team === side && recent.reason !== 'start') return 'shout';
         if (recent.type === 'outburst' && recent.player === 'coach' && recent.team === side) {
             return recent.outburst === 'protest' ? 'argue' : recent.outburst === 'teamtalk' ? 'stand' : 'shout';
         }
@@ -431,7 +435,8 @@ export const keeperRage = (players: string[], actions: GameAction[], goal: GameA
     const side = otherSide(goal.team);
     const L = buildLineup(players, actions, side);
     if (!L.goalkeeper) return null;
-    const defenders = L.onPitch.filter(n => n !== L.goalkeeper && (L.slot[n] ?? 6) <= 5);
+    const shape = formationOf(actions, side);
+    const defenders = L.onPitch.filter(n => n !== L.goalkeeper && (isDefender(roleOf(shape, L.slot[n])) || roleOf(shape, L.slot[n]) === 'DM'));
     const pool = defenders.length ? defenders : L.onPitch.filter(n => n !== L.goalkeeper);
     const target = pool[Math.floor(seeded(goal.id, 41) * pool.length)];
     return {
@@ -486,4 +491,100 @@ export const speechFor = (a: GameAction) => {
 export const stanceSpeech = (stance: CoachStance, seed: string) => {
     const lines = STANCE_SPEECH[stance];
     return lines ? lines[Math.floor(seeded(seed, 33) * lines.length)] : null;
+};
+
+// ── Formations ──
+
+/**
+ * The coach's starting shape, from their personality: bold coaches go for a front three, cautious
+ * ones for a back five or two banks of four, the rest anything balanced. Random within that, so each
+ * match can differ.
+ */
+export const pickFormation = (players: string[], side: Side, rand: Rand = Math.random): FormationName => {
+    const p = coachPersonalityFor(players, side);
+    const options: FormationName[] =
+        p.temper > 0.6 || p.showman > 0.65 ? ['4-3-3', '4-3-3', '3-4-3', '4-1-2-1-2']
+        : p.calm > 0.6 && p.temper < 0.5 ? ['4-4-2', '5-3-2', '4-4-2', '4-1-2-1-2']
+        : ['4-1-2-1-2', '4-4-2', '3-5-2', '4-3-3'];
+    return options[Math.floor(rand() * options.length)];
+};
+
+/**
+ * A change of shape during the match: losing after the hour, a coach throws bodies forward (sooner
+ * when stressed or tactically minded); winning late, a calm coach shuts up shop with a back five.
+ * Each is a small chance per roll, so it happens once in a while, not on the minute.
+ */
+export const tacticalChange = (players: string[], actions: GameAction[], minute: number, side: Side, rand: Rand = Math.random): GameAction | null => {
+    if (minute < 55) return null;
+    const current = formationOf(actions, side);
+    const scored = (s: Side) => actions.filter(a => a.team === s && isGoal(a)).length;
+    const diff = scored(side) - scored(otherSide(side));
+    const coach = buildMoods(players, actions, minute).coaches[side];
+    const { personality: p, mood: m } = coach;
+    let target: FormationName | null = null, reason = '', chance = 0;
+    if (diff < 0 && !ATTACKING.includes(current)) {
+        target = rand() < 0.5 ? '3-4-3' : '4-3-3';
+        reason = 'chasing';
+        chance = 0.08 + (m.stress / 100) * 0.25 + p.tactician * 0.1;
+    } else if (diff > 0 && minute >= 75 && !DEFENSIVE.includes(current)) {
+        target = '5-3-2';
+        reason = 'protecting';
+        chance = 0.06 + p.calm * 0.15;
+    }
+    if (!target || !(target in FORMATIONS) || rand() > chance) return null;
+    return { id: newId(), type: 'tactics', team: side, player: 'coach', minute, formation: target, reason };
+};
+
+// ── Full time ──
+
+export type FullTimeScene = {
+    /** Hotheads squaring up with an opponent: [FLBK player key, DOM player key]. */
+    pairs: [string, string][];
+    /** Players too down or too jealous to hang around: they walk off alone. */
+    loners: string[];
+    /** The emoji each of those shows (and the jokers, who stay in the groups laughing). */
+    emoji: Record<string, Emotion>;
+    /** A stressed, short-tempered coach refuses the handshake. */
+    coachRefuses: Side | null;
+};
+
+/**
+ * Who does what at the final whistle of a draw, from how everyone feels: most mingle and shake
+ * hands, but hotheads square up with an opponent (up to two pairs), down or jealous players walk
+ * off alone, and a coach at the end of their tether skips the handshake.
+ */
+export const fullTimeScene = (book: MoodBook): FullTimeScene => {
+    const on = Object.values(book.players).filter(f => f.onPitch);
+    const key = (f: PlayerFeeling) => moodKey(f.side, f.name);
+    const used = new Set<string>();
+    const emoji: Record<string, Emotion> = {};
+    const pairs: [string, string][] = [];
+
+    const hotheads = on.filter(f => f.emotion === 'aggressive' || f.emotion === 'bully').sort((a, b) => b.intensity - a.intensity);
+    for (const h of hotheads) {
+        if (pairs.length >= 2 || used.has(key(h))) continue;
+        // The most wound-up opponent still free takes the bait
+        const rival = on.filter(f => f.side !== h.side && !used.has(key(f)))
+            .sort((a, b) => b.mood.frustration - a.mood.frustration)[0];
+        if (!rival) continue;
+        used.add(key(h)); used.add(key(rival));
+        const [home, away] = h.side === 'home' ? [h, rival] : [rival, h];
+        pairs.push([key(home), key(away)]);
+        emoji[key(h)] = h.emotion!;
+        emoji[key(rival)] = rival.emotion ?? 'aggressive';
+    }
+
+    // Anyone in the squad who's down or jealous (subs who came off included) leaves on their own
+    const loners = Object.values(book.players)
+        .filter(f => (f.emotion === 'sad' || f.emotion === 'jealous') && !used.has(key(f)))
+        .map(f => { emoji[key(f)] = f.emotion!; return key(f); });
+
+    for (const f of on) if (f.emotion === 'joker' && !used.has(key(f))) emoji[key(f)] = 'joker';
+
+    const fuming = (['home', 'away'] as Side[])
+        .map(s => book.coaches[s])
+        .filter(c => !c.sentOff && c.mood.stress >= 55 && c.personality.temper > 0.55)
+        .sort((a, b) => b.mood.stress - a.mood.stress)[0];
+
+    return { pairs, loners, emoji, coachRefuses: fuming?.side ?? null };
 };

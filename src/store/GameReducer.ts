@@ -139,6 +139,13 @@ export const gameReducer = (state: GameState, action: GameDispatchAction): GameS
                 tossChoice: action.payload.choice,
                 homeRightFirst: action.payload.homeRightFirst,
                 ballStyle: action.payload.ballStyle ?? state.ballStyle,
+                // Each coach's starting shape is the first entry in the match diary
+                actions: action.payload.formations
+                    ? (['home', 'away'] as const).map(team => ({
+                        id: `start-${team}-${Math.random().toString(36).slice(2, 8)}`, type: 'tactics' as const, team,
+                        player: 'coach', minute: 0, formation: action.payload.formations[team], reason: 'start',
+                    }))
+                    : state.actions,
                 preMatch: 'tunnel',
                 kickoffTeam: action.payload.choice === 'kickoff' ? action.payload.winner
                     : action.payload.winner === 'home' ? 'away' : 'home',

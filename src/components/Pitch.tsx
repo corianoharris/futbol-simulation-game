@@ -1,10 +1,11 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { BallStyle, GameAction, GameState } from '../types/game';
+import { BallStyle, FormationName, GameAction, GameState } from '../types/game';
+import { DEFAULT_FORMATION, KICKOFF_ORDER, Role, WALL_ORDER, formationOf, isDefender, isWideBack, roleOf, spotOf } from '../utils/formations';
 import { Side, TEAMS, getMatchStatus, isGoal, otherSide, seeded, surname, tossLine } from '../utils/gameUtils';
 import { Lineup, buildLineup } from '../utils/lineup';
 import RecentAction from './RecentAction';
 import {
-    COACH_STANCE_ICON, COACH_STANCE_LABEL, CoachStance, EMOTION_ICON, EMOTION_LABEL, buildMoods, coachStance, moodKey, speechFor, stanceSpeech,
+    COACH_STANCE_ICON, COACH_STANCE_LABEL, CoachStance, EMOTION_ICON, EMOTION_LABEL, buildMoods, coachStance, fullTimeScene, moodKey, speechFor, stanceSpeech,
 } from '../utils/emotions';
 
 type PitchProps = {
@@ -19,6 +20,8 @@ const BENCH_X: Record<Side, number> = { home: 285, away: 765 };
 const SIDES: Side[] = ['home', 'away'];
 /** Full time: the officials meet just below the centre spot; the referee keeps the ball. */
 const FT_BALL: [number, number] = [541, 314];
+/** Full time, draw: where up to two pairs of hotheads square up (inside the ring of groups, off the centre). */
+const FT_CLASH_SPOTS: [number, number][] = [[418, 205], [632, 218]];
 /** Free kicks this far up the pitch (or further) get a wall. */
 const WALL_DEPTH = 0.6;
 /** Whether a free kick is close enough to goal for a wall (used by SoccerScoreboard to give it time to set). */
@@ -136,18 +139,7 @@ function ballFor(a: GameAction, hr: boolean, find?: Find): [number, number] {
     }
 }
 
-// 4-1-2-1-2 diamond per side: [depth from own goal 0→1, lane across the pitch 0→1].
-// Slot = squad position: 0 GK, 1–4 back four, 5 defensive centre mid (#6), 6–7 centre mids,
-// 8 & 10 strikers, 9 attacking centre mid (#10).
-const SLOTS: [number, number][] = [
-    [.04, .5],                                      // GK
-    [.22, .16], [.19, .38], [.19, .62], [.22, .84], // RB, RCB, LCB, LB
-    [.34, .5],                                      // DM
-    [.45, .28], [.45, .72],                         // RCM, LCM
-    [.68, .36],                                     // ST
-    [.56, .5],                                      // CAM
-    [.68, .64],                                     // ST
-];
+// Where each slot stands and what it does comes from the team's formation (see utils/formations).
 
 type PlayerDot = {
     key: string; side: Side; name: string; number: number; x: number; y: number;
@@ -175,7 +167,10 @@ type SetPiece = { type: GameAction['type']; side: Side; taker: string; spot: [nu
  */
 const DRAW_GROUPS = 8;
 const drawSpot = (seed: string, k: number): [number, number] => {
-    const g = k % DRAW_GROUPS, place = Math.floor(k / DRAW_GROUPS);
+    // Share out one FLBK + DOM pair at a time, so every group has both sides standing alternately
+    // (sharing single players out by k % 8 put all the even, FLBK, k in the same groups)
+    const pair = Math.floor(k / 2);
+    const g = pair % DRAW_GROUPS, place = Math.floor(pair / DRAW_GROUPS) * 2 + (k % 2);
     const ga = (g / DRAW_GROUPS) * Math.PI * 2 + (seeded(seed, 40 + g) - 0.5) * 0.35;
     const gx = 525 + Math.cos(ga) * 250, gy = 260 + Math.sin(ga) * 150;
     // Six to a ring, evenly spaced so they never overlap; a big group gets a second, staggered ring
@@ -201,7 +196,8 @@ const layoutPlayers = (
     benchUp = false,
     walkSlow = false,
     benchIn = false,
-    offside?: { side: Side; player: string; line: number }
+    offside?: { side: Side; player: string; line: number },
+    formations?: Record<Side, FormationName>
 ): PlayerDot[] => {
     const [bx, by] = ball;
     const yn = (by - 25) / 470;
@@ -212,10 +208,19 @@ const layoutPlayers = (
         const L = lineups[side];
         const R = attacksRight(side, flipped);
         const bd = R ? (bx - 25) / 1000 : (1025 - bx) / 1000;
+        const F = formations?.[side] ?? DEFAULT_FORMATION;
+        const roleFor = (n: string): Role => (n === L.goalkeeper ? 'GK' : roleOf(F, L.slot[n]));
+        const outfield = L.onPitch.filter(n => n !== L.goalkeeper);
+        // Kick-off: a striker if there is one, else the most attacking player
+        const kickoffTaker = KICKOFF_ORDER.map(r => outfield.find(n => roleFor(n) === r)).find(Boolean) ?? outfield[0];
+        // Free-kick wall: the holding midfielder first, then the midfield, then the forwards
+        const rank = (n: string) => { const k = WALL_ORDER.indexOf(roleFor(n)); return k < 0 ? 99 : k; };
+        const wallers = [...outfield].filter(n => rank(n) < 99).sort((a, b) => rank(a) - rank(b) || (L.slot[a] ?? 0) - (L.slot[b] ?? 0));
 
         L.onPitch.forEach((name, i) => {
             const keeper = name === L.goalkeeper;
-            const [d, l] = SLOTS[keeper ? 0 : (L.slot[name] ?? 6)];
+            const role = roleFor(name);
+            const [d, l] = spotOf(F, keeper ? 0 : (L.slot[name] ?? 6));
             // At rest (kick-off, breaks) everyone stays in their own half
             let dd = rest ? Math.min(d * 0.75, 0.46) : d + (bd - 0.5) * (keeper ? 0.06 : 0.42);
             let ll = rest ? l : l + (yn - 0.5) * (keeper ? 0.15 : 0.3);
@@ -223,11 +228,10 @@ const layoutPlayers = (
                 dd += (seeded(seed + name) - 0.5) * 0.03;
                 ll += (seeded(seed + name, 3) - 0.5) * 0.04;
             }
-            // Full backs (slots 1 and 4) get forward: when their side is attacking, the one on the ball's
+            // Full backs and wing-backs get forward: when their side is attacking, the one on the ball's
             // flank overlaps deep into the other half, hugging the touchline, and the far one pushes up less.
             // How adventurous they are changes from move to move. Defending, they drop a little deeper.
-            const slot = L.slot[name] ?? 6;
-            if (!rest && !keeper && (slot === 1 || slot === 4)) {
+            if (!rest && !keeper && isWideBack(role)) {
                 const push = bd - 0.5; // > 0: the ball is in the other half
                 if (push > 0) {
                     const ballSide = Math.abs(yn - l) < 0.4;
@@ -240,8 +244,8 @@ const layoutPlayers = (
             }
             dd = clamp(dd, .02, .97);
             ll = clamp(ll, .04, .96);
-            // Before kick-off the kicking side's striker (slot 8) stands on the ball
-            const takingKickoff = rest && side === kicker && L.slot[name] === 8;
+            // Before kick-off the kicking side's striker stands on the ball
+            const takingKickoff = rest && side === kicker && name === kickoffTaker;
             const isActor = !!actor && ((actor.side === side && actor.name === name)
                 || (actor.partner?.side === side && actor.partner?.name === name));
             const isTaker = !!setPiece && side === setPiece.side && name === setPiece.taker;
@@ -267,10 +271,10 @@ const layoutPlayers = (
                         y = 25 + 470 * clamp(l, .14, .86) + (side === 'home' ? -9 : 9);
                     }
                 } else if (setPiece.type === 'corner') {
-                    // Taker at the flag; attackers (back four stay out) and defenders crowd the box
+                    // Taker at the flag; attackers (defenders stay out) and defenders crowd the box
                     if (isTaker) { x = sx + (SR ? 9 : -9); y = sy + (sy < 260 ? -9 : 9); }
                     else if (keeper && !attacking) { x = SR ? 1014 : 36; y = 255; }
-                    else if (!keeper && (!attacking || (L.slot[name] ?? 6) >= 5)) {
+                    else if (!keeper && (!attacking || !isDefender(role))) {
                         x = attackX(SR, 0.83 + r1 * 0.12);
                         y = 150 + 220 * r2;
                     }
@@ -283,17 +287,17 @@ const layoutPlayers = (
                     const dist = Math.hypot(toGoal[0] - sx, toGoal[1] - sy) || 1;
                     const ux = (toGoal[0] - sx) / dist, uy = (toGoal[1] - sy) / dist;
                     const inRange = depthFor(SR, sx) >= WALL_DEPTH;
-                    // Four in the wall (the #6, both centre mids and a striker); five right on the edge of the box
-                    const wallSize = depthFor(SR, sx) >= 0.78 ? 5 : 4;
-                    const wallIdx = !attacking && !keeper ? (L.slot[name] ?? 0) : -1;
+                    // Four in the wall (midfielders first, then forwards); five right on the edge of the box
+                    const wallSize = Math.min(depthFor(SR, sx) >= 0.78 ? 5 : 4, wallers.length);
+                    const wallAt = !attacking && !keeper ? wallers.indexOf(name) : -1;
                     if (isTaker) { x = sx - ux * 20; y = sy - uy * 20 + 4; }
-                    else if (inRange && wallIdx >= 5 && wallIdx < 5 + wallSize) {
+                    else if (inRange && wallAt >= 0 && wallAt < wallSize) {
                         // Wall ten yards off the ball, shoulder to shoulder, square across the line to goal
-                        const k = wallIdx - 5 - (wallSize - 1) / 2;
+                        const k = wallAt - (wallSize - 1) / 2;
                         x = sx + ux * 90 - uy * k * 21; y = sy + uy * 90 + ux * k * 21;
                         wall = true;
                     } else if (inRange && keeper && !attacking) { x = SR ? 1015 : 35; y = clamp(sy, 220, 300); }
-                    else if (inRange && !keeper && (!attacking || (L.slot[name] ?? 6) >= 5)) {
+                    else if (inRange && !keeper && (!attacking || !isDefender(role))) {
                         x = attackX(SR, 0.84 + r1 * 0.11); y = 160 + 200 * r2;
                     } else if (!attacking && Math.hypot(x - sx, y - sy) < 90) {
                         // Opponents give ten yards
@@ -577,7 +581,9 @@ const Pitch: React.FC<PitchProps> = ({ state }) => {
     const halfStart = secondHalf ? 46 : 0;
 
     // Outbursts (moods, team talks) don't move the ball or stop play, so play is followed without them
-    const playActions = useMemo(() => state.actions.filter(a => a.type !== 'outburst'), [state.actions]);
+    const playActions = useMemo(() => state.actions.filter(a => a.type !== 'outburst' && a.type !== 'tactics'), [state.actions]);
+    // Each side's shape right now
+    const formations = useMemo(() => ({ home: formationOf(state.actions, 'home'), away: formationOf(state.actions, 'away') }), [state.actions]);
     const last = playActions[playActions.length - 1];
     const stoppage = state.pendingStoppage;
     const find = useMemo<Find>(() => {
@@ -748,6 +754,10 @@ const Pitch: React.FC<PitchProps> = ({ state }) => {
     const offside = offsideAction && offsideLine !== null
         ? { side: offsideAction.team, player: offsideAction.player, line: offsideLine } : undefined;
 
+    const moods = useMemo(() => buildMoods(state.players, state.actions, state.gameTime), [state.players, state.actions, state.gameTime]);
+    // Final whistle of a draw: who squares up, who walks off alone, which coach skips the handshake
+    const ftScene = useMemo(() => (finish === 'draw' ? fullTimeScene(moods) : null), [finish, moods]);
+
     const dots = useMemo(() => {
         const lineups = {
             home: buildLineup(state.players, state.actions, 'home'),
@@ -755,10 +765,29 @@ const Pitch: React.FC<PitchProps> = ({ state }) => {
         };
         // At full time the layout seed comes from the match's last event, so each final whistle looks different
         const layoutSeed = finish ? `ft-${state.actions[state.actions.length - 1]?.id ?? ''}` : `${anchor}-${driftSteps}`;
-        return layoutPlayers(lineups, ball, !setPiece && (resting || atKickoff), layoutSeed, actor, kicker, finish, flipped, setPiece, pendingSub, celebration, carry, pre, benchUp, walkSlow, inDressingRoom, offside);
+        const placed = layoutPlayers(lineups, ball, !setPiece && (resting || atKickoff), layoutSeed, actor, kicker, finish, flipped, setPiece, pendingSub, celebration, carry, pre, benchUp, walkSlow, inDressingRoom, offside, formations);
+        if (ftScene) {
+            const byKey = new Map(placed.map(d => [d.key, d]));
+            // Hotheads: chest to chest inside the circle of groups, clear of the officials at the centre
+            ftScene.pairs.forEach(([homeKey, awayKey], i) => {
+                const [px, py] = FT_CLASH_SPOTS[i];
+                const h = byKey.get(homeKey), a = byKey.get(awayKey);
+                if (!h || !a) return;
+                h.x = px - 10; h.y = py; a.x = px + 10; a.y = py;
+                h.clash = a.clash = true; h.mood = a.mood = undefined; h.off = a.off = false;
+            });
+            // Loners: straight down the tunnel on their own, one after another
+            ftScene.loners.forEach((k, i) => {
+                const d = byKey.get(k);
+                if (!d) return;
+                d.x = 525 + (d.side === 'home' ? -1 : 1) * (18 + (i % 3) * 8); d.y = 640;
+                d.mood = 'leave'; d.order = i; d.off = false;
+            });
+        }
+        return placed;
         // ball and actor are derived from the listed values
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [state.players, state.actions, ball[0], ball[1], resting, atKickoff, anchor, driftSteps, kicker, finish, flipped, setPiece?.type, setPiece?.side, setPiece?.taker, setPiece?.taken, pendingSub?.off, celebrating, carry?.[0], carry?.[1], pre, benchUp, walkSlow, inDressingRoom, offside?.line, offside?.player]);
+    }, [state.players, state.actions, ball[0], ball[1], resting, atKickoff, anchor, driftSteps, kicker, finish, flipped, setPiece?.type, setPiece?.side, setPiece?.taker, setPiece?.taken, pendingSub?.off, celebrating, carry?.[0], carry?.[1], pre, benchUp, walkSlow, inDressingRoom, offside?.line, offside?.player, formations, ftScene]);
 
     // Referee: trails play from a few yards off the ball, comes in to show cards,
     // stands by the box for penalties, and waits by the centre circle at kick-off and the breaks
@@ -818,13 +847,12 @@ const Pitch: React.FC<PitchProps> = ({ state }) => {
     ];
 
     // Moods: replayed from the events, like the lineups. Shown while the match is on.
-    const moods = useMemo(() => buildMoods(state.players, state.actions, state.gameTime), [state.players, state.actions, state.gameTime]);
     const showMoods = !pre && !finish && (status === 'live' || status === 'paused');
     // What just happened (outbursts included), while play hasn't moved on from it
     const latest = state.actions[state.actions.length - 1];
     // (a coach's own outburst first, then the play event, then a player's outburst)
     const playFresh = driftSteps === 0 && last && last.id === lastEvent?.id ? last : undefined;
-    const fresh = latest?.type === 'outburst' && latest.player === 'coach' ? latest
+    const fresh = (latest?.type === 'outburst' && latest.player === 'coach') || (latest?.type === 'tactics' && latest.reason !== 'start') ? latest
         : playFresh ?? (latest?.type === 'outburst' ? latest : undefined);
 
     // Speech bubble for the latest outburst, shown for a few seconds
@@ -864,6 +892,8 @@ const Pitch: React.FC<PitchProps> = ({ state }) => {
         if (coachClash) return { side, x: 525 + (side === 'home' ? -9 : 9), y: 524, cheer: false, leave: false, clash: true };
         if (coachCard(side) === 'red' && !finish) return { side, x: 525 + (side === 'home' ? -30 : 30), y: 640, cheer: false, leave: true };
         // Draw: the coaches meet near the centre and shake hands
+        // Draw: the coaches meet near the centre and shake hands, unless one of them is too wound up
+        if (finish === 'draw' && ftScene?.coachRefuses === side) return { side, x: 525 + (side === 'home' ? -30 : 30), y: 640, cheer: false, leave: true };
         if (finish === 'draw') return { side, x: 525 + (side === 'home' ? -11 : 11), y: 350, cheer: false, leave: false };
         // Full time: the winning coach runs on to the huddle too, the losing coach heads down the tunnel
         if (finish === side) return { side, x: attackX(attacksRight(side, flipped), 0.4), y: 260, cheer: true, leave: false };
@@ -1031,6 +1061,11 @@ const Pitch: React.FC<PitchProps> = ({ state }) => {
                             <text x={x + 56} y="63" textAnchor="middle" fill={`var(--${side}-ink)`}>
                                 {end === 'left' ? `${TEAMS[side].code} →` : `← ${TEAMS[side].code}`}
                             </text>
+                            {/* The team's shape right now; flashes when the coach changes it */}
+                            <g key={formations[side]} className="formation-tag">
+                                <rect x={x + 22} y="78" width="68" height="20" rx="10" fill="rgba(7, 11, 16, .72)" />
+                                <text className="formation-text" x={x + 56} y="92.5" textAnchor="middle">{formations[side]}</text>
+                            </g>
                         </g>
                     );
                 })}
@@ -1083,7 +1118,7 @@ const Pitch: React.FC<PitchProps> = ({ state }) => {
                 <g>
                     {dots.map(d => {
                         const f = showMoods ? moods.players[moodKey(d.side, d.name)] : undefined;
-                        const emo = f?.emotion && !d.mood ? f.emotion : null;
+                        const emo = ftScene?.emoji[d.key] ?? (f?.emotion && !d.mood ? f.emotion : null);
                         return (
                         <g key={d.key}
                             className={`player ${d.side}${d.keeper ? ' keeper' : ''}${d.onBall ? ' on-ball' : ''}${d.clash ? ' clash' : ''}${d.up ? ' up' : ''}${d.off ? ' off' : ''}${d.card ? ` card-${d.card}` : ''}${d.mood ? ` ${d.mood}` : ''}${d.wall ? ` wall wall-${d.wall}` : ''}`}

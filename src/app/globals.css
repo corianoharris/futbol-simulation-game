@@ -500,3 +500,8 @@ body {
 
 /* Free-kick wall: shoulder to shoulder, then everyone jumps as it's struck */
 .player.wall-jump .body { animation: hop .28s .15s ease-out 2 alternate; }
+
+/* Formation tag under each direction pill; pops when the shape changes */
+.dir-pill .formation-text { font-family: var(--f-label); font-weight: 700; font-size: 13px; letter-spacing: 2px; fill: #fff; }
+.formation-tag { transform-box: fill-box; transform-origin: center; animation: formation-pop .5s ease-out; }
+@keyframes formation-pop { 0% { transform: scale(1.5); opacity: 0; } 100% { transform: none; opacity: 1; } }

@@ -1,7 +1,10 @@
 export type GameActionType = 'goal' | 'yellow_card' | 'red_card' | 'penalty' |
     'corner' | 'foul' | 'substitution' | 'injury' | 'offside' | 'save' | 'possession_change' | 'shot_on_target' | 'shot_off_target' |
     'throw_in' | 'goal_kick' | 'free_kick' | 'keeper_release' | 'bench_card' | 'coach_clash' |
-    'altercation' | 'outburst';
+    'altercation' | 'outburst' | 'tactics';
+
+/** Team shapes. Each team starts in one (chosen by its coach) and may switch during the match. */
+export type FormationName = '4-1-2-1-2' | '4-3-3' | '4-4-2' | '3-5-2' | '5-3-2' | '3-4-3';
 
 /**
  * Outburst: an emotional moment that doesn't stop play. Players yell at teammates, talk trash, joke,
@@ -55,6 +58,8 @@ export type GameAction = {
     targetTeam?: 'home' | 'away';
     /** Half-time team talk: how the coach handled it. */
     tone?: 'rant' | 'calm' | 'inspire';
+    /** Tactics: the shape the team switches to (`reason` says why: 'start', 'chasing' or 'protecting'). */
+    formation?: FormationName;
 };
 
 export type BallStyle = 'classic' | 'floodlight' | 'arc' | 'comet';

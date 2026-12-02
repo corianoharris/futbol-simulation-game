@@ -1,4 +1,4 @@
-import { buildMoods, coachStance, emotionOf, keeperRage, moodKey, pickOutburst, speechFor, teamTalk } from '@/utils/emotions';
+import { buildMoods, coachStance, emotionOf, fullTimeScene, keeperRage, moodKey, pickOutburst, speechFor, teamTalk } from '@/utils/emotions';
 import { gameReducer, initialState } from '@/store/GameReducer';
 import { buildCommentary } from '@/utils/gameUtils';
 import { GameAction } from '@/types/game';
@@ -113,5 +113,48 @@ describe('keeper rage', () => {
         expect(s.awayScore).toBe(1);
         expect(s.actions.map(a => a.type)).toEqual(['penalty', 'outburst']);
         expect(s.actions[1].player).toBe('Home 1');
+    });
+});
+
+describe('full time after a draw', () => {
+    // Start from a calm book and set the feelings we want to see
+    const scene = (tweak: (b: ReturnType<typeof buildMoods>) => void) => {
+        const book = buildMoods(players, [], 90);
+        for (const f of Object.values(book.players)) { f.emotion = null; f.intensity = 0; }
+        for (const c of Object.values(book.coaches)) c.mood.stress = 20;
+        tweak(book);
+        return fullTimeScene(book);
+    };
+
+    it('is all handshakes when nobody is feeling much', () => {
+        const s = scene(() => {});
+        expect(s.pairs).toEqual([]);
+        expect(s.loners).toEqual([]);
+        expect(s.coachRefuses).toBeNull();
+    });
+
+    it('pairs a hothead with the most wound-up opponent, FLBK first', () => {
+        const s = scene(b => {
+            Object.assign(b.players[moodKey('away', 'Away 6')], { emotion: 'aggressive', intensity: 80 });
+            b.players[moodKey('home', 'Home 3')].mood.frustration = 90;
+        });
+        expect(s.pairs).toEqual([[moodKey('home', 'Home 3'), moodKey('away', 'Away 6')]]);
+        expect(s.emoji[moodKey('away', 'Away 6')]).toBe('aggressive');
+    });
+
+    it('sends down and jealous players off alone, and keeps jokers in the groups', () => {
+        const s = scene(b => {
+            b.players[moodKey('home', 'Home 9')].emotion = 'sad';
+            b.players[moodKey('away', 'Away 2')].emotion = 'jealous';
+            b.players[moodKey('home', 'Home 7')].emotion = 'joker';
+        });
+        expect(s.loners.sort()).toEqual([moodKey('away', 'Away 2'), moodKey('home', 'Home 9')]);
+        expect(s.loners).not.toContain(moodKey('home', 'Home 7'));
+        expect(s.emoji[moodKey('home', 'Home 7')]).toBe('joker');
+    });
+
+    it('has a stressed, short-tempered coach skip the handshake', () => {
+        const s = scene(b => { b.coaches.away.mood.stress = 80; b.coaches.away.personality.temper = 0.9; });
+        expect(s.coachRefuses).toBe('away');
     });
 });

@@ -5,7 +5,7 @@ import { gameReducer, initialState } from '@/store/GameReducer';
 import { useGameActions } from '../hooks/useGameActions';
 import { BallStyle, GameActionType, GameState } from '@/types/game';
 import { getMatchStatus, isGoal } from '@/utils/gameUtils';
-import { teamTalk } from '@/utils/emotions';
+import { pickFormation, teamTalk } from '@/utils/emotions';
 import ScoreDisplay from '@/components/ScoreDisplay';
 import GameEvents from '@/components/GameEvents';
 import MatchTimeline from '@/components/MatchTimeline';
@@ -83,7 +83,7 @@ const SoccerScoreboard = () => {
     // Clock stays stopped from a penalty award or substitution until shortly after it plays out
     const stoppage = !!state.pendingStoppage || state.stoppageDone;
     // Outbursts don't stop play, so stoppage timing follows the last play event
-    const lastAction = state.actions.findLast(a => a.type !== 'outburst');
+    const lastAction = state.actions.findLast(a => a.type !== 'outburst' && a.type !== 'tactics');
     const lastType = lastAction?.type;
     const lastWallKick = !!lastAction && freeKickHasWall(lastAction, state.actions, state.homeRightFirst);
     const lastIsGoal = !!lastAction && isGoal(lastAction);
@@ -199,7 +199,9 @@ const SoccerScoreboard = () => {
     }, [state.isGameOver, state.homeScore, state.awayScore]);
 
     const startWithToss = () => {
-        dispatch({ type: 'START_TOSS', payload: flipCoin() });
+        // Each coach picks a shape to suit their personality
+        const formations = { home: pickFormation(state.players, 'home'), away: pickFormation(state.players, 'away') };
+        dispatch({ type: 'START_TOSS', payload: { ...flipCoin(), formations } });
     };
 
     const restart = () => {
