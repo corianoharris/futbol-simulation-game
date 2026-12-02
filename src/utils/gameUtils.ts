@@ -33,7 +33,7 @@ export const seeded = (id: string, salt = 0) =>
 const choose = <T,>(id: string, items: T[], salt = 0) => items[Math.floor(seeded(id, salt) * items.length)];
 
 export type EventKind =
-    'goal' | 'yellow' | 'red' | 'shot' | 'save' | 'sub' | 'injury' | 'corner' | 'foul' | 'offside' | 'poss' | 'throw' | 'var' | 'altercation';
+    'goal' | 'yellow' | 'red' | 'shot' | 'save' | 'sub' | 'injury' | 'corner' | 'foul' | 'offside' | 'poss' | 'throw' | 'var' | 'altercation' | 'mood' | 'tactics';
 
 /** A card from an altercation, with second yellows already worked out. */
 export type LineCard = { team: Side; player: string; red: boolean; secondYellow: boolean };
@@ -176,6 +176,37 @@ export const buildCommentary = (actions: GameAction[]): CommentaryLine[] =>
                 return line(a.benchCard === 'red' ? 'red' : 'yellow', a.benchCard === 'red'
                     ? `${who} is sent to the stands for ${a.reason ?? 'dissent'}!`
                     : `${who} is booked for ${a.reason ?? 'dissent'}.`, { bench: true });
+            }
+            case 'tactics':
+                return line('tactics', a.reason === 'chasing'
+                    ? `${code} switch to a ${a.formation}, throwing bodies forward.`
+                    : a.reason === 'protecting'
+                        ? `${code} go to a ${a.formation} to protect the lead.`
+                        : `${code} line up in a ${a.formation}.`, { bench: true });
+            case 'outburst':
+            {
+                const t = a.target ? surname(a.target) : '';
+                const coach = `The ${code} coach`;
+                const text: string = (() => { switch (a.outburst) {
+                    case 'yell': return choose(a.id, [`${p} is screaming at teammate ${t}!`, `${p} lets ${t} have it. Not happy at all.`, `${p} rounds on their own teammate ${t}.`]);
+                    case 'trash': return choose(a.id, [`${p} is in ${t}'s ear, talking trash.`, `${p} has a few words for ${t}.`, `${p} and ${t} are exchanging pleasantries. Not pleasant ones.`]);
+                    case 'joke': return choose(a.id, [`${p} is cracking jokes at ${t}'s expense. ${t} isn't laughing.`, `${p} winds up ${t} with a cheeky grin.`]);
+                    case 'bully': return choose(a.id, [`${p} is throwing their weight around, shoving ${t}.`, `${p} is picking on ${t}, who looks rattled.`]);
+                    case 'sulk': return t
+                        ? choose(a.id, [`${p} is sulking. Hasn't passed to ${t} since that goal.`, `${p} looks jealous of all the attention ${t} is getting.`])
+                        : choose(a.id, [`${p}'s head has dropped.`, `${p} looks down, going through the motions.`]);
+                    case 'blame': return choose(a.id, [`${p} is livid, screaming at ${t} after that one.`, `${p} goes after ${t}: who was marking?!`, `${p} boots the post and lays into ${t}.`]);
+                    case 'tired': return choose(a.id, [`${p} is out on their feet, hands on knees.`, `${p} is blowing hard. The legs have gone.`]);
+                    case 'showboat': return `${p} showboats with a flick over ${t || 'an opponent'}. ${TEAMS[otherSide(team)].code} aren't impressed.`;
+                    case 'rant': return choose(a.id, [`${coach} is screaming at ${t} from the touchline.`, `${coach} is furious with ${t}.`]);
+                    case 'encourage': return `${coach} claps and encourages ${t}. Head up.`;
+                    case 'protest': return choose(a.id, [`${coach} is giving the fourth official an earful.`, `${coach} can't believe what they're seeing.`]);
+                    case 'teamtalk': return a.tone === 'rant' ? `Half-time: ${coach} is reportedly furious in the dressing room.`
+                        : a.tone === 'inspire' ? `Half-time: ${coach} fires up the dressing room.`
+                        : `Half-time: ${coach} calmly reorganises at the break.`;
+                    default: return `${p} is feeling it.`;
+                } })();
+                return line('mood', text, { bench: a.player === 'coach' });
             }
             case 'red_card':
                 return line('red', `Straight red for ${p} for ${a.reason ?? choose(a.id, RED_REASONS, 2)}! ${code} are down a man.${gk ? ` ${gk} goes in goal.` : ''}`);

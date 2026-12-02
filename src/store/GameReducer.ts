@@ -1,4 +1,5 @@
 import { GameState, GameDispatchAction } from '../types/game';
+import { keeperRage } from '../utils/emotions';
 
 export const initialState: GameState = {
     homeScore: 0,
@@ -138,6 +139,13 @@ export const gameReducer = (state: GameState, action: GameDispatchAction): GameS
                 tossChoice: action.payload.choice,
                 homeRightFirst: action.payload.homeRightFirst,
                 ballStyle: action.payload.ballStyle ?? state.ballStyle,
+                // Each coach's starting shape is the first entry in the match diary
+                actions: action.payload.formations
+                    ? (['home', 'away'] as const).map(team => ({
+                        id: `start-${team}-${Math.random().toString(36).slice(2, 8)}`, type: 'tactics' as const, team,
+                        player: 'coach', minute: 0, formation: action.payload.formations[team], reason: 'start',
+                    }))
+                    : state.actions,
                 preMatch: 'tunnel',
                 kickoffTeam: action.payload.choice === 'kickoff' ? action.payload.winner
                     : action.payload.winner === 'home' ? 'away' : 'home',
@@ -162,12 +170,14 @@ export const gameReducer = (state: GameState, action: GameDispatchAction): GameS
             const ruledOut = !!pending.varCheck?.overturned;
             const ev = ruledOut ? { ...pending, disallowed: true } : pending;
             const scored = (ev.type === 'penalty' && ev.subAction === 'scored') || (ev.type === 'goal' && !ruledOut);
+            // Conceded: the keeper lets the defence have it
+            const rage = scored ? keeperRage(state.players, [...state.actions, ev], ev) : null;
             return {
                 ...state,
                 pendingStoppage: null,
                 stoppageDone: true,
                 queuedStoppage: ruledOut ? pending.varCheck?.restart ?? null : null,
-                actions: [...state.actions, ev],
+                actions: rage ? [...state.actions, ev, rage] : [...state.actions, ev],
                 recentAction: ev,
                 homeScore: state.homeScore + (scored && ev.team === 'home' ? 1 : 0),
                 awayScore: state.awayScore + (scored && ev.team === 'away' ? 1 : 0),

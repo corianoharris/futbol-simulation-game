@@ -20,6 +20,10 @@
   --away-ink: #050a1f;
   --pitch: #1d5a35;
   --pitch-2: #22663c;
+  /* Pitch surface: sunlit mowing stripes on a raised slab, on a dark surround */
+  --turf: #3a9a4f;
+  --turf-2: #2f8644;
+  --surround: #0d131a;
   --chalk: rgba(255, 255, 255, .78);
   --yellow: #f2c14e;
   --red: #ff5a52;
@@ -194,17 +198,15 @@ body {
 .goal.left .net { transform-origin: right center; }
 .goal.hit .net { animation: net-bulge .9s .7s ease-out both; }
 @keyframes net-bulge { 35% { transform: scale(1.7, 1.12); } 70% { transform: scale(1.25, 1.04); } }
-/* Goal lit up in the scoring team's colour */
 .goal .net-tint { fill: transparent; transition: fill .4s; }
 .goal.glow.home .net-tint { fill: var(--home); }
 .goal.glow.away .net-tint { fill: var(--away); }
 .goal.glow .net-tint { animation: goal-glow .6s ease-in-out infinite alternate; }
-.goal.glow.home rect:last-child, .goal.glow.home > rect:nth-child(3) { stroke: var(--home); }
-.goal.glow.away rect:last-child, .goal.glow.away > rect:nth-child(3) { stroke: var(--away); }
-.goal.glow { filter: drop-shadow(0 0 8px rgba(255, 255, 255, .5)); }
+.goal.glow.home .post, .goal.glow.home .frame { stroke: var(--home); }
+.goal.glow.away .post, .goal.glow.away .frame { stroke: var(--away); }
+.goal.glow { filter: drop-shadow(0 0 8px rgba(255, 255, 255, .5)) drop-shadow(7px 9px 3px rgba(6, 37, 18, .55)); }
 @keyframes goal-glow { from { opacity: .35; } to { opacity: .75; } }
-.corner-flag line { stroke: #fff; stroke-width: 2; }
-.corner-flag path { fill: var(--flash); stroke: var(--red); stroke-width: 1; }
+.dir-pill text { font-family: var(--f-label); font-weight: 800; font-size: 18px; letter-spacing: 3px; }
 
 /* Fourth official's substitution board */
 .sub-board rect { fill: #0b1016; stroke: #fff; stroke-width: 1.5; }
@@ -415,6 +417,7 @@ body {
 .g-goal { border-radius: 50%; background: var(--ink); box-shadow: inset 0 0 0 2px var(--paper), 0 0 0 1px var(--ink); }
 .g-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--muted); margin-left: 3px; }
 .g-sub { border-left: 3px solid #2f9e5a; border-right: 3px solid var(--red); }
+.g-mood { width: 8px; height: 8px; border-radius: 50%; border: 2px solid #ff9f1c; margin-left: 2px; }
 .g-clash { position: relative; }
 .g-clash::before, .g-clash::after { content: ""; position: absolute; left: 4.5px; top: -1px; width: 3px; height: 14px; background: var(--red); border-radius: 1px; }
 .g-clash::before { transform: rotate(45deg); }
@@ -467,3 +470,38 @@ body {
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+
+/* Emotions: an emoji over each player's head, speech bubbles, and coach body language */
+.emo { font-size: 11px; text-anchor: middle; dominant-baseline: central; pointer-events: none; animation: emo-pop .35s ease-out both; }
+.player .emo, .coach .emo { fill: initial; font: 11px sans-serif; }
+@keyframes emo-pop { from { transform: scale(0); opacity: 0; } }
+.player .emo-aggressive, .player .emo-bully { animation: emo-pop .35s ease-out both, emo-throb .5s .35s ease-in-out infinite alternate; }
+@keyframes emo-throb { to { transform: scale(1.25); } }
+.bubble rect, .bubble path { fill: #fff; stroke: #14231b; stroke-width: 1.2; }
+.bubble text { fill: #14231b; font: 700 11px var(--f-body); text-anchor: middle; dominant-baseline: central; }
+.shout-bubble { animation: bubble-in .25s ease-out both; }
+.shout-bubble.home rect { stroke: var(--home); stroke-width: 2; }
+.shout-bubble.away rect { stroke: var(--away); stroke-width: 2; }
+@keyframes bubble-in { from { opacity: 0; transform: scale(.6); } }
+.coach-say { animation: bubble-in .25s ease-out both; }
+.coach-say text { font-size: 10px; }
+.tech-area { fill: rgba(255,255,255,.04); stroke: rgba(255,255,255,.35); stroke-width: 1.2; stroke-dasharray: 4 3; }
+.coach.sit .body { transform: scale(.85); }
+.coach.sit .shadow { opacity: .4; }
+.coach.pace .body { animation: pace 2.6s ease-in-out infinite alternate; }
+@keyframes pace { from { transform: translateX(-32px); } to { transform: translateX(32px); } }
+.coach.shout .body { animation: lean .3s ease-in-out 8 alternate; }
+@keyframes lean { to { transform: translateY(-3px) scale(1.08); } }
+.coach.argue .body { animation: wave .16s ease-in-out infinite alternate; }
+.coach.argue circle { stroke: var(--red); }
+@keyframes wave { from { transform: rotate(-12deg); } to { transform: rotate(12deg); } }
+.coach.dejected .body { transform: scale(.8) translateY(3px); opacity: .75; }
+.coach.celebrate .body { animation: hop .3s ease-in-out 8 alternate; }
+
+/* Free-kick wall: shoulder to shoulder, then everyone jumps as it's struck */
+.player.wall-jump .body { animation: hop .28s .15s ease-out 2 alternate; }
+
+/* Formation tag under each direction pill; pops when the shape changes */
+.dir-pill .formation-text { font-family: var(--f-label); font-weight: 700; font-size: 13px; letter-spacing: 2px; fill: #fff; }
+.formation-tag { transform-box: fill-box; transform-origin: center; animation: formation-pop .5s ease-out; }
+@keyframes formation-pop { 0% { transform: scale(1.5); opacity: 0; } 100% { transform: none; opacity: 1; } }

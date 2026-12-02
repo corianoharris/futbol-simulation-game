@@ -12,6 +12,12 @@ const TITLE: Record<GameActionType, string> = {
     substitution: 'Substitution', injury: 'Injury', offside: 'Offside', save: 'Save', possession_change: 'Turnover',
     shot_on_target: 'On target', shot_off_target: 'Off target', throw_in: 'Throw-in', goal_kick: 'Goal kick',
     free_kick: 'Free kick', keeper_release: 'Keeper', altercation: 'Flashpoint', bench_card: 'Touchline', coach_clash: 'Touchline clash',
+    outburst: 'Heat of the moment', tactics: 'Tactics',
+};
+/** Outbursts get their own heading. */
+const OUTBURST_TITLE: Record<string, string> = {
+    yell: 'Losing it', trash: 'Trash talk', joke: 'Joker', bully: 'Bully', sulk: 'Sulking', tired: 'Running on empty',
+    showboat: 'Showboating', rant: 'Touchline rant', encourage: 'Touchline', protest: 'Touchline', teamtalk: 'Team talk', blame: 'Keeper fuming',
 };
 
 type Third = { minute: number; team: Side; title: string; text: string };
@@ -51,7 +57,8 @@ const RecentAction: React.FC<RecentActionProps> = ({ state }) => {
         if (!recentAction) return null;
         const line = buildCommentary(actions).find(l => l.id === recentAction.id);
         if (!line) return null;
-        const title = recentAction.disallowed ? 'No goal' : TITLE[recentAction.type];
+        const title = recentAction.disallowed ? 'No goal'
+            : recentAction.outburst ? OUTBURST_TITLE[recentAction.outburst] ?? TITLE.outburst : TITLE[recentAction.type];
         return { minute: line.minute, team: line.team, title, text: line.text };
     }, [s, recentAction, actions]);
 

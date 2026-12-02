@@ -8,7 +8,7 @@ type GameEventsProps = {
 
 const GLYPH: Record<EventKind, string> = {
     goal: 'g-goal', yellow: 'g-yellow', red: 'g-red', shot: 'g-dot', save: 'g-dot', sub: 'g-sub',
-    injury: 'g-sub', corner: 'g-flag', foul: 'g-dot', offside: 'g-flag', poss: 'g-dot', throw: 'g-dot', var: 'g-flag', altercation: 'g-clash',
+    injury: 'g-sub', corner: 'g-flag', foul: 'g-dot', offside: 'g-flag', poss: 'g-dot', throw: 'g-dot', var: 'g-flag', altercation: 'g-clash', mood: 'g-mood', tactics: 'g-flag',
 };
 
 type FeedItem =
