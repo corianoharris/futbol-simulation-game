@@ -505,3 +505,5 @@ body {
 .dir-pill .formation-text { font-family: var(--f-label); font-weight: 700; font-size: 13px; letter-spacing: 2px; fill: #fff; }
 .formation-tag { transform-box: fill-box; transform-origin: center; animation: formation-pop .5s ease-out; }
 @keyframes formation-pop { 0% { transform: scale(1.5); opacity: 0; } 100% { transform: none; opacity: 1; } }
+
+.site-footer { margin-top: 24px; padding: 16px 0; border-top: 1px solid var(--line); text-align: center; font-size: 12px; color: var(--muted); }
