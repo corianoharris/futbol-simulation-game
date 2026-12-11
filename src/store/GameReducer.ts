@@ -1,5 +1,7 @@
 import { GameState, GameDispatchAction } from '../types/game';
-import { keeperRage } from '../utils/emotions';
+import { GameAction } from '../types/game';
+import { SHIRT_OFF_REASON, celebrationFor, keeperRage } from '../utils/emotions';
+import { buildLineup } from '../utils/lineup';
 import { SQUAD_SIZE } from '../utils/gameUtils';
 
 export const initialState: GameState = {
@@ -30,10 +32,33 @@ export const initialState: GameState = {
     ballStyle: 'classic',
     preMatch: null,
     isTossing: false,
+    soloRuns: 'on',
     pendingStoppage: null,
     stoppageDone: false,
     queuedStoppage: null,
+    subsWaiting: [],
     kickoffSetup: false
+};
+
+
+/** The ball's dead: a restart is coming, so a waiting substitution can be made. */
+const DEAD_BALL = new Set<GameAction['type']>(['goal', 'penalty', 'foul', 'free_kick', 'throw_in', 'corner', 'goal_kick',
+    'offside', 'yellow_card', 'red_card', 'injury', 'substitution', 'coach_clash', 'altercation', 'bench_card', 'drop_ball']);
+
+/**
+ * Play has stopped: any substitution waiting at halfway goes on now, before the restart (next).
+ * A change that no longer works (the player's gone off, or the sub has already come on) is dropped.
+ */
+const withWaitingSubs = (state: GameState, actions: GameAction[], next: GameAction | null) => {
+    let queued = next, home = state.homeSubsUsed, away = state.awaySubsUsed;
+    [...state.subsWaiting].reverse().forEach(sub => {
+        const L = buildLineup(state.players, actions, sub.team);
+        if (!L.onPitch.includes(sub.player) || !sub.replacementPlayer || !L.bench.includes(sub.replacementPlayer)) return;
+        if ((sub.team === 'home' ? home : away) >= 5) return;
+        if (sub.team === 'home') home++; else away++;
+        queued = { ...sub, minute: state.gameTime, next: queued ?? undefined };
+    });
+    return { queuedStoppage: queued, subsWaiting: [], homeSubsUsed: home, awaySubsUsed: away };
 };
 
 export const gameReducer = (state: GameState, action: GameDispatchAction): GameState => {
@@ -168,18 +193,44 @@ export const gameReducer = (state: GameState, action: GameDispatchAction): GameS
             // The kick is taken / the players swap: log it now, so a penalty goal lands with the ball
             const pending = state.pendingStoppage;
             if (!pending) return state;
+            // A goal from open play going to VAR: it's struck first, then play stays stopped for the review
+            if (pending.varCheck && pending.spot && !pending.struck) {
+                return { ...state, pendingStoppage: { ...pending, struck: true } };
+            }
             // VAR: the goal stands, or is ruled out and the defending side restarts
             const ruledOut = !!pending.varCheck?.overturned;
-            const ev = ruledOut ? { ...pending, disallowed: true } : pending;
+            let ev: GameAction = ruledOut ? { ...pending, disallowed: true } : pending;
             const scored = (ev.type === 'penalty' && ev.subAction === 'scored') || (ev.type === 'goal' && !ruledOut);
+            // Scored: the celebration, and a booking if the shirt comes off (a second yellow is a red)
+            const extra: GameAction[] = [];
+            let yellows = state.playerYellowCards, count = { home: state.homePlayersCount, away: state.awayPlayersCount };
+            if (scored) {
+                const celebration = celebrationFor(ev, buildLineup(state.players, state.actions, ev.team).goalkeeper === ev.player);
+                ev = { ...ev, celebration };
+                if (celebration === 'shirt') {
+                    const key = `${ev.team}:${ev.player}`, prev = yellows[key] ?? 0;
+                    yellows = { ...yellows, [key]: prev + 1 };
+                    if (prev >= 1) count = { ...count, [ev.team]: Math.max(7, count[ev.team] - 1) };
+                    extra.push({
+                        id: `${ev.id}-shirt`, type: 'yellow_card', team: ev.team, player: ev.player, minute: ev.minute,
+                        reason: SHIRT_OFF_REASON, celebrating: true,
+                    });
+                }
+            }
             // Conceded: the keeper lets the defence have it
             const rage = scored ? keeperRage(state.players, [...state.actions, ev], ev) : null;
+            if (rage) extra.push(rage);
+            const queued = (ruledOut ? pending.varCheck?.restart : pending.next) ?? null;
+            const logged = [...state.actions, ev, ...extra];
+            const dead = DEAD_BALL.has(ev.type) || (!!queued && DEAD_BALL.has(queued.type));
             return {
                 ...state,
+                playerYellowCards: yellows, homePlayersCount: count.home, awayPlayersCount: count.away,
                 pendingStoppage: null,
                 stoppageDone: true,
-                queuedStoppage: (ruledOut ? pending.varCheck?.restart : pending.next) ?? null,
-                actions: rage ? [...state.actions, ev, rage] : [...state.actions, ev],
+                queuedStoppage: queued,
+                ...(dead && state.subsWaiting.length ? withWaitingSubs(state, logged, queued) : {}),
+                actions: logged,
                 recentAction: ev,
                 homeScore: state.homeScore + (scored && ev.team === 'home' ? 1 : 0),
                 awayScore: state.awayScore + (scored && ev.team === 'away' ? 1 : 0),
@@ -187,7 +238,15 @@ export const gameReducer = (state: GameState, action: GameDispatchAction): GameS
         }
         case 'HOLD_PLAY':
             // Stop the clock for something already logged (goal, altercation); payload = what comes next
-            return { ...state, stoppageDone: true, queuedStoppage: action.payload ?? null };
+            return {
+                ...state, stoppageDone: true, queuedStoppage: action.payload ?? null,
+                ...(state.subsWaiting.length ? withWaitingSubs(state, state.actions, action.payload ?? null) : {}),
+            };
+        case 'WAIT_SUB':
+            // The coach has made up their mind: the change waits at halfway for the ball to go dead
+            return { ...state, subsWaiting: [...state.subsWaiting, action.payload] };
+        case 'SET_SOLO_RUNS':
+            return { ...state, soloRuns: action.payload };
         case 'GOAL_KICKOFF':
             return { ...state, kickoffSetup: true };
         case 'PLAY_ON':
@@ -200,6 +259,7 @@ export const gameReducer = (state: GameState, action: GameDispatchAction): GameS
             return {
                 ...initialState,
                 players: state.players,
+                soloRuns: state.soloRuns,
                 homeGoalkeeper: state.players[0] ?? '',
                 awayGoalkeeper: state.players[SQUAD_SIZE] ?? ''
             };

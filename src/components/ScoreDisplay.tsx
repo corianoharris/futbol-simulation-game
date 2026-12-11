@@ -1,6 +1,7 @@
 import React from 'react';
 import { GameState } from '../types/game';
-import { STATUS_LABEL, TEAMS, Side, getMatchStatus, scorersFor } from '../utils/gameUtils';
+import { STATUS_LABEL, TEAMS, Side, getMatchStatus, scorersFor, surname } from '../utils/gameUtils';
+import { buildLineup } from '../utils/lineup';
 
 type ScoreDisplayProps = {
     state: GameState;
@@ -15,14 +16,21 @@ const clockText = (state: GameState) => {
     return `${state.gameTime}'`;
 };
 
+/** Scorers under the score, then anyone sent off, by name: "Ronaldo 27' (pen) · 🟥 Ramos 61'" */
 const Scorers = ({ state, side }: { state: GameState; side: Side }) => {
     const list = scorersFor(state.actions, side);
-    const players = side === 'home' ? state.homePlayersCount : state.awayPlayersCount;
-    if (list.length === 0 && players >= 11) return null;
+    const { sentOffAt } = buildLineup(state.players, state.actions, side);
+    const reds = Object.entries(sentOffAt).map(([name, minute]) => `${surname(name)} ${minute}'`);
+    if (list.length === 0 && reds.length === 0) return null;
     return (
         <span className={`bug-scorers ${side}`}>
             <b>{TEAMS[side].code}</b> {list.join(', ')}
-            {players < 11 && <em> · {players} players</em>}
+            {reds.length > 0 && (
+                <em className="bug-reds">
+                    {list.length > 0 ? ' · ' : ''}
+                    {reds.map(r => <span key={r} className="bug-red"><i aria-label="Sent off" />{r}</span>)}
+                </em>
+            )}
         </span>
     );
 };

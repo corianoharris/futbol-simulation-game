@@ -1,7 +1,7 @@
 export type GameActionType = 'goal' | 'yellow_card' | 'red_card' | 'penalty' |
     'corner' | 'foul' | 'substitution' | 'injury' | 'offside' | 'save' | 'possession_change' | 'shot_on_target' | 'shot_off_target' |
     'throw_in' | 'goal_kick' | 'free_kick' | 'keeper_release' | 'bench_card' | 'coach_clash' |
-    'altercation' | 'outburst' | 'tactics' | 'sweep';
+    'altercation' | 'outburst' | 'tactics' | 'sweep' | 'solo_run' | 'drop_ball';
 
 /** Team shapes. Each team starts in one (chosen by its coach) and may switch during the match. */
 export type FormationName = '4-1-2-1-2' | '4-3-3' | '4-4-2' | '3-5-2' | '5-3-2' | '3-4-3';
@@ -42,6 +42,36 @@ export type GameAction = {
     /** Goal or shot straight from a set piece, and who delivered it if it was crossed in. */
     from?: 'corner' | 'free_kick' | 'sweep';
     assist?: string;
+    /**
+     * Goal or shot in open play: where it was hit from. How far up the pitch for `team` (0 = own goal line,
+     * 1 = the goal being shot at), then across it (0 = far touchline, 1 = near).
+     */
+    spot?: [number, number];
+    /** The ball has been hit (a goal under VAR review is held after that, before it's logged). */
+    struck?: boolean;
+    /**
+     * Own goal, and how it happened. `team` is the side it counts for, `player` the defender on the other
+     * side who put it in, and `assist` the attacker who caused it.
+     */
+    ownGoal?: 'cross' | 'deflection' | 'backpass';
+    /** Goal: how the scorer celebrates (shirt off is a booking: see `celebrating`). */
+    celebration?: 'corner' | 'bench' | 'slide' | 'shirt';
+    /** Booking for over-celebrating a goal (it doesn't stop play: it's shown during the celebration). */
+    celebrating?: boolean;
+    /** Substitution (or injury): how the player coming off takes it. */
+    reaction?: 'applauded' | 'fine' | 'angry' | 'hurt';
+    /** Foul: what kind (`opponent` is the player fouled). */
+    foul?: 'slide' | 'high' | 'push' | 'ankle' | 'barge' | 'trip';
+    /** Goal or shot: at the end of a solo run. */
+    solo?: boolean;
+    /**
+     * Solo run: who the star goes past, in order, and the ball's path (where they start, then where they
+     * are after each one: up the pitch for `team`, then across it). `opponent` stops them if anyone does;
+     * `target` takes the pass.
+     */
+    beat?: string[];
+    path?: [number, number][];
+    runEnd?: 'goal' | 'shot_on_target' | 'shot_off_target' | 'fouled' | 'tackled' | 'pass';
     /** What follows straight after this stoppage (a header from a corner; the free kick, once a backup keeper is on). */
     next?: GameAction;
     /** Goal sent to a VAR review; `restart` is the free kick given if it's ruled out. */
@@ -58,7 +88,7 @@ export type GameAction = {
     parried?: boolean;
     /** Shot off target: it deflected off a defender and went behind for a corner. */
     deflected?: boolean;
-    /** Free kick: id of the foul or offside it was given for (it's taken from that spot). */
+    /** Free kick: id of the foul or offside it was given for (it's taken from that spot). Goal kick or keeper's release: the shot it follows. */
     restartOf?: string;
     /** Altercation: the player from the other side who squared up. Throw-in: the player who put it out. */
     opponent?: string;
@@ -110,10 +140,12 @@ export type GameState = {
      * Before kick-off: teams walk out behind the referee, shake hands down the line, captains meet for
      * the toss, the winner's choice is shown, then everyone takes position.
      */
-    preMatch: 'tunnel' | 'walkout' | 'lineup' | 'toss' | 'choice' | 'regroup' | 'stepforward' | 'handshake' | 'settle' | 'positions' | null;
+    preMatch: 'tunnel' | 'walkout' | 'lineup' | 'toss' | 'choice' | 'regroup' | 'stepforward' | 'handshake' | 'settle' | 'scuffle' | 'positions' | null;
     /** Match ball for this game, picked at random at the toss. */
     ballStyle: BallStyle;
     isTossing: boolean;
+    /** How often star players go on solo runs (a setting, kept between matches). */
+    soloRuns: 'off' | 'on' | 'lots';
     /**
      * Stoppage in progress (a penalty being lined up, or a substitution at the touchline).
      * The clock holds and the event is only logged once it plays out.
@@ -125,6 +157,11 @@ export type GameState = {
     queuedStoppage: GameAction | null;
     /** After a goal celebration: players back in position for the kick-off. */
     kickoffSetup: boolean;
+    /**
+     * Substitutions the coach has decided on, waiting at halfway for the ball to go dead
+     * (they're made at the next stoppage, before the restart).
+     */
+    subsWaiting: GameAction[];
 };
 
 export type GameDispatchAction = {
@@ -135,7 +172,7 @@ export type GameDispatchAction = {
     'UPDATE_PLAYER_COUNT' | 'UPDATE_YELLOW_CARDS' |
     'SET_GOALKEEPER' | 'UPDATE_SUBS_USED' |
     'START_TOSS' | 'END_TOSS' | 'SET_PREMATCH' |
-    'STOP_PLAY' | 'COMPLETE_STOPPAGE' | 'PLAY_ON' | 'HOLD_PLAY' | 'GOAL_KICKOFF';
+    'STOP_PLAY' | 'COMPLETE_STOPPAGE' | 'PLAY_ON' | 'HOLD_PLAY' | 'GOAL_KICKOFF' | 'SET_SOLO_RUNS' | 'WAIT_SUB';
     // eslint-disable-next-line @typescript-eslint/no-explicit-any 
     payload?: any;
 };

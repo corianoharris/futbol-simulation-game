@@ -1,6 +1,7 @@
 import React, { useMemo } from 'react';
 import { GameState } from '../types/game';
-import { EventKind, TEAMS, buildCommentary, isGoal, otherSide, Side, tossLine } from '../utils/gameUtils';
+import { EventKind, TEAMS, buildCommentary, isGoal, otherSide, Side, surname, tossLine } from '../utils/gameUtils';
+import { buildMoods, fullTimeLine, fullTimeScene, handshakeSnub } from '../utils/emotions';
 
 type GameEventsProps = {
     state: GameState;
@@ -27,7 +28,12 @@ const GameEvents: React.FC<GameEventsProps> = ({ state }) => {
 
         const out: FeedItem[] = [];
         const k = state.kickoffTeam;
-        if (k) out.push({ kind: 'system', id: 'ko', minute: null, text: toss });
+        // Not until the coin has landed and the winner has chosen
+        const tossDone = !state.isTossing || !['tunnel', 'walkout', 'lineup', 'toss'].includes(state.preMatch ?? 'tunnel');
+        if (k && tossDone) out.push({ kind: 'system', id: 'ko', minute: null, text: toss });
+        const snub = state.gameTime > 0 ? handshakeSnub(state.players, state.actions) : null;
+        const nm = (k: string) => surname(k.slice(k.indexOf(':') + 1));
+        if (snub) out.push({ kind: 'system', id: 'snub', minute: null, text: `${nm(snub.snub)} refuses to shake hands with ${nm(snub.rival)} before kick-off. They square up and the referee steps in.` });
         out.push(...firstHalf.map(toItem));
 
         const reachedHalftime = state.isHalftime || state.gameTime > 45 || secondHalf.length > 0;
@@ -44,9 +50,11 @@ const GameEvents: React.FC<GameEventsProps> = ({ state }) => {
         out.push(...secondHalf.map(toItem));
         if (state.isGameOver) {
             out.push({ kind: 'system', id: 'ft', minute: 90, text: `Full-time: FLBK ${state.homeScore}–${state.awayScore} DOM.` });
+            const after = fullTimeLine(fullTimeScene(buildMoods(state.players, state.actions, state.gameTime)));
+            if (after) out.push({ kind: 'system', id: 'ft-scuffle', minute: 90, text: after });
         }
         return out.reverse();
-    }, [state.actions, state.gameTime, state.isHalftime, state.kickoffTeam, toss, state.isGameOver, state.homeScore, state.awayScore]);
+    }, [state.actions, state.gameTime, state.isHalftime, state.kickoffTeam, toss, state.isGameOver, state.homeScore, state.awayScore, state.players, state.isTossing, state.preMatch]);
 
     const count = state.actions.length;
 
@@ -63,7 +71,7 @@ const GameEvents: React.FC<GameEventsProps> = ({ state }) => {
                         <span className="min">{item.minute}&apos;</span>
                         <i className={`g ${GLYPH[item.event]}`} aria-hidden="true" />
                         <span className="txt">
-                            <span className={`tag ${item.team}`}>{TEAMS[item.team].code}</span>
+                            <span className={`tag ${item.team}`}>{TEAMS[item.team].code}</span>{' '}
                             {item.text}
                         </span>
                     </li>

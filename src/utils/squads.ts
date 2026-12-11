@@ -100,3 +100,27 @@ export const pickSub = (bench: string[], position: Position, maxFit = 5, random:
     const options = bench.filter(n => positionFit(n, position) === best);
     return options[Math.floor(random() * options.length)];
 };
+
+/**
+ * Who takes each set piece, first choice first: the first one on the pitch takes it. If none of them is
+ * on, anyone on the pitch can. A corner on the right is on the attacking team's right-hand side.
+ */
+export type TakerRole = 'freeKick' | 'penalty' | 'cornerRight' | 'cornerLeft';
+export const SET_PIECE_TAKERS: Record<'home' | 'away', Record<TakerRole, string[]>> = {
+    home: {
+        freeKick: ['Coriano', 'Messi'],
+        penalty: ['Coriano', 'Messi'],
+        cornerRight: ['Coriano', 'Messi'],
+        cornerLeft: ['Messi', 'Coriano'],
+    },
+    away: {
+        freeKick: ['Pirlo', 'Cristiano Ronaldo'],
+        penalty: ['Cristiano Ronaldo', 'Pirlo'],
+        cornerRight: ['Pirlo', 'JC Smiley'],
+        cornerLeft: ['JC Smiley', 'Pirlo'],
+    },
+};
+
+/** The designated taker who's on the pitch, if any. */
+export const takerFor = (side: 'home' | 'away', role: TakerRole, onPitch: string[]) =>
+    SET_PIECE_TAKERS[side][role].find(name => onPitch.includes(name));

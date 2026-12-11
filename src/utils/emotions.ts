@@ -40,6 +40,34 @@ export type PlayerFeeling = {
     emotion: Emotion | null; intensity: number; onPitch: boolean;
 };
 
+/** How a goal is celebrated, picked by the scorer's personality: show-offs slide on their knees or take the shirt off (a booking). */
+export type Celebration = NonNullable<GameAction['celebration']>;
+export const celebrationFor = (goal: GameAction, keeper: boolean): Celebration => {
+    const p = personalityFor((goal.ownGoal ? goal.assist : goal.player) ?? goal.player);
+    const options: [Celebration, number][] = [
+        ['corner', 4], ['bench', 3],
+        ['slide', keeper ? 0 : 1 + p.ego * 2],
+        ['shirt', keeper || goal.ownGoal ? 0 : 0.3 + p.ego * 0.7],
+    ];
+    let r = seeded(goal.id, 51) * options.reduce((t, [, w]) => t + w, 0);
+    return (options.find(([, w]) => (r -= w) < 0) ?? options[0])[0];
+};
+/**
+ * How a player takes being substituted: clapped off after a goal or a good game; livid if they've a big
+ * ego or a temper and aren't enjoying it; otherwise a handshake with the coach.
+ */
+export const subReaction = (players: string[], actions: GameAction[], side: Side, player: string, minute: number): NonNullable<GameAction['reaction']> => {
+    if (actions.some(a => a.team === side && a.player === player && isGoal(a) && !a.ownGoal)) return 'applauded';
+    const f = buildMoods(players, actions, minute).players[moodKey(side, player)];
+    if (!f) return 'fine';
+    if (f.mood.confidence > 72) return 'applauded';
+    if ((f.personality.ego > 0.6 || f.personality.temper > 0.65) && f.mood.happiness < 62) return 'angry';
+    return 'fine';
+};
+
+/** Booked for taking the shirt off. */
+export const SHIRT_OFF_REASON = 'taking the shirt off in celebration';
+
 export const personalityFor = (name: string): Personality => ({
     ego: seeded(name, 101), temper: seeded(name, 102), humor: seeded(name, 103),
     dominance: seeded(name, 104), sensitivity: seeded(name, 105), stamina: seeded(name, 106),
@@ -183,10 +211,13 @@ export const buildMoods = (players: string[], actions: GameAction[], now: number
 
         if (isGoal(a)) {
             score[side]++;
-            add(me, { confidence: 25, happiness: 20, frustration: -15 });
+            // Own goal: whoever put it in is crushed, and there's no scorer on the other side to envy
+            if (a.ownGoal) add(get(other, a.player), { confidence: -35, happiness: -30, frustration: 10 });
+            else add(me, { confidence: 25, happiness: 20, frustration: -15 });
             for (const t of onPitch(side, i)) {
                 if (t === me) continue;
                 add(t, { happiness: 12, frustration: -8 });
+                if (a.ownGoal) continue;
                 // Big egos and sensitive types don't love someone else getting the glory
                 const envy = t.p.ego > 0.6 || t.p.sensitivity > 0.65 ? 12 + t.p.ego * 20 : 0;
                 if (envy && t.m.jealousy + envy > 20) { add(t, { jealousy: envy }); t.m.jealousOf = a.player; }
@@ -221,6 +252,14 @@ export const buildMoods = (players: string[], actions: GameAction[], now: number
                 addCoach(side, { frustration: 4 });
                 break;
             case 'save': add(me, { confidence: 12 }); break;
+            case 'solo_run': {
+                // The star's buzzing; everyone they went past is fuming (and more likely to foul next time)
+                const n = a.beat?.length ?? 0;
+                add(me, { confidence: 8 + n * 3, happiness: 6 + n * 2 });
+                for (const b of a.beat ?? []) add(get(other, b), { frustration: 10, confidence: -5 });
+                addCoach(other, { frustration: 4 + n * 2, stress: 3 + n });
+                break;
+            }
             case 'sweep': add(me, a.beaten ? { confidence: -10, frustration: 10 } : { confidence: 8 }); break;
             case 'possession_change': add(me, { confidence: 4 }); break;
             case 'offside': add(me, { frustration: 9 }); addCoach(side, { frustration: 4 }); break;
@@ -240,8 +279,10 @@ export const buildMoods = (players: string[], actions: GameAction[], now: number
                 }
                 break;
             case 'substitution':
-                // Hooked: nobody likes it, big egos sulk about it
-                add(me, { happiness: -18, frustration: me && me.p.ego > 0.6 ? 15 : 0 });
+                // Hooked: clapped off after a good game, otherwise nobody likes it, and some are livid
+                if (a.reaction === 'applauded') add(me, { happiness: 5 });
+                else if (a.reaction === 'angry') { add(me, { happiness: -22, frustration: 25 }); addCoach(side, { frustration: 6 }); }
+                else add(me, { happiness: -18, frustration: me && me.p.ego > 0.6 ? 15 : 0 });
                 break;
             case 'injury': add(me, { happiness: -25 }); if (me) me.leftAt = a.minute; break;
             case 'coach_clash': addCoach('home', { frustration: 15 }); addCoach('away', { frustration: 15 }); break;
@@ -440,7 +481,8 @@ export const keeperRage = (players: string[], actions: GameAction[], goal: GameA
     const shape = formationOf(actions, side);
     const defenders = L.onPitch.filter(n => n !== L.goalkeeper && (isDefender(roleOf(shape, L.slot[n])) || roleOf(shape, L.slot[n]) === 'DM'));
     const pool = defenders.length ? defenders : L.onPitch.filter(n => n !== L.goalkeeper);
-    const target = pool[Math.floor(seeded(goal.id, 41) * pool.length)];
+    // After an own goal there's no doubt whose fault it was
+    const target = goal.ownGoal ? goal.player : pool[Math.floor(seeded(goal.id, 41) * pool.length)];
     return {
         id: `${goal.id}-gk`, type: 'outburst', outburst: 'blame', team: side, player: L.goalkeeper, minute: goal.minute,
         ...(target ? { target, targetTeam: side } : {}),
@@ -534,6 +576,8 @@ export type FullTimeScene = {
     emoji: Record<string, Emotion>;
     /** A stressed, short-tempered coach refuses the handshake. */
     coachRefuses: Side | null;
+    /** The referee isn't done at the whistle: cards for squaring up (by player key). */
+    cards: Record<string, 'yellow' | 'red'>;
 };
 
 /**
@@ -574,5 +618,39 @@ export const fullTimeScene = (book: MoodBook): FullTimeScene => {
         .filter(c => !c.sentOff && c.mood.stress >= 55 && c.personality.temper > 0.55)
         .sort((a, b) => b.mood.stress - a.mood.stress)[0];
 
-    return { pairs, loners, emoji, coachRefuses: fuming?.side ?? null };
+    // The referee can still show cards after the whistle: usually to whoever started it
+    const cards: Record<string, 'yellow' | 'red'> = {};
+    for (const pair of pairs) {
+        const [starter, other] = hotheads.some(h => key(h) === pair[0]) ? pair : [pair[1], pair[0]];
+        const r = seeded(starter, 61);
+        if (r < 0.12) cards[starter] = 'red';
+        else if (r < 0.55) cards[starter] = 'yellow';
+        if (seeded(other, 62) < 0.25) cards[other] = 'yellow';
+    }
+
+    return { pairs, loners, emoji, coachRefuses: fuming?.side ?? null, cards };
+};
+
+/** What happened after the final whistle, for the commentary, e.g. "Ramos and Messi square up after the final whistle. Ramos is booked." */
+export const fullTimeLine = (scene: FullTimeScene): string | null => {
+    if (!scene.pairs.length) return null;
+    const nm = (k: string) => surname(k.slice(k.indexOf(':') + 1));
+    const fights = scene.pairs.map(([h, a]) => `${nm(h)} and ${nm(a)}`).join(', and ');
+    const cards = Object.entries(scene.cards).map(([k, c]) => `${nm(k)} is ${c === 'red' ? 'shown a red card' : 'booked'}`);
+    return `${fights} square up after the final whistle.${cards.length ? ` ${cards.join('; ')}.` : ' The referee calms it down.'}`;
+};
+
+/**
+ * Before kick-off, now and then a player with a temper and a big presence won't shake hands down the
+ * line, and an opponent with a temper of their own squares up to them over it. Seeded from the match's
+ * first entries, so it's the same all match. Both player keys, or null.
+ */
+export const handshakeSnub = (players: string[], actions: GameAction[]): { snub: string; rival: string } | null => {
+    const start = actions.filter(a => a.type === 'tactics' && a.reason === 'start').map(a => a.id).join();
+    if (!start || seeded(start, 71) > 0.35) return null;
+    const xi = SIDES.flatMap(side => buildLineup(players, [], side).onPitch.map(name => ({ side, name, p: personalityFor(name) })));
+    // One of the three hottest heads
+    const top = xi.sort((a, b) => b.p.temper * b.p.dominance - a.p.temper * a.p.dominance)[Math.floor(seeded(start, 72) * 3)];
+    const rival = xi.filter(x => x.side !== top?.side).sort((a, b) => b.p.temper - a.p.temper)[Math.floor(seeded(start, 73) * 2)];
+    return top && rival ? { snub: moodKey(top.side, top.name), rival: moodKey(rival.side, rival.name) } : null;
 };

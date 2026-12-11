@@ -1,3 +1,5 @@
+import { SET_PIECE_TAKERS, takerFor } from '@/utils/squads';
+import { cornerSide } from '@/utils/setPieces';
 import { COACHES, DOM_SQUAD, FLBK_SQUAD, drawCoaches, GOOD_FIT, pickSub, positionFit, profileOf } from '@/utils/squads';
 import { BENCH_SIZE, XI_SIZE, buildLineup } from '@/utils/lineup';
 import { buildMoods } from '@/utils/emotions';
@@ -117,5 +119,33 @@ describe('coaches', () => {
         expect(lines[0].text).toBe(`FLBK line up in a 4-3-3 under ${a}.`);
         expect(lines[2].text).toBe(`DOM coach ${b} is booked for protesting a decision.`);
         expect(buildMoods(players, start(a, b), 0).coaches.home.personality).toEqual(buildMoods(players, start(b, a), 0).coaches.away.personality);
+    });
+});
+
+describe('set-piece takers', () => {
+
+    it('are all real squad members', () => {
+        const names = [...FLBK_SQUAD, ...DOM_SQUAD].map(p => p.name);
+        for (const side of ['home', 'away'] as const)
+            for (const list of Object.values(SET_PIECE_TAKERS[side]) ) for (const n of list) expect(names).toContain(n);
+    });
+
+    it('go to the first choice on the pitch, then the next, then nobody in particular', () => {
+        expect(takerFor('home', 'freeKick', ['Messi', 'Coriano'])).toBe('Coriano');
+        expect(takerFor('home', 'penalty', ['Messi', 'Foisy'])).toBe('Messi');
+        expect(takerFor('home', 'cornerLeft', ['Messi', 'Coriano'])).toBe('Messi');
+        expect(takerFor('home', 'cornerRight', ['Foisy'])).toBeUndefined();
+    });
+
+    it('a corner is on the right or left of the attacking team, and swaps at half-time', () => {
+        const sides = new Set<string>();
+        for (let i = 0; i < 40; i++) {
+            const c: GameAction = { id: `c${i}`, type: 'corner', team: 'home', player: 'x', minute: 10 };
+            const first = cornerSide(c, true), second = cornerSide({ ...c, minute: 60 }, true);
+            expect(first).not.toBe(second); // same flag, other end: their right is now their left
+            expect(cornerSide({ ...c, team: 'away' }, true)).not.toBe(first);
+            sides.add(first);
+        }
+        expect(sides.size).toBe(2);
     });
 });

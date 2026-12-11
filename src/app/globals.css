@@ -96,6 +96,11 @@ body {
   font: 600 14px/1 var(--f-body); color: #9fb3c8; background: transparent;
   height: 44px; min-width: 48px; font-variant-numeric: tabular-nums; cursor: pointer;
 }
+.seg-label { align-self: center; padding: 0 8px 0 10px; font: 700 10px/1 var(--f-label); letter-spacing: .12em; text-transform: uppercase; color: var(--muted); }
+/* Solo run: the star and the ball move together, player to player */
+.ball.running, .player.running { transition-duration: .5s; transition-timing-function: linear; }
+.player.stumble .body { animation: stumble .6s ease-out both; }
+@keyframes stumble { 30% { transform: rotate(-28deg) translateY(3px); } 70% { transform: rotate(12deg); } }
 .seg button[aria-pressed="true"] { background: var(--ink); color: var(--paper); font-weight: 700; }
 
 /* ── Score bug ── */
@@ -128,6 +133,10 @@ body {
 .bug-scorers.home b { color: var(--home); }
 .bug-scorers.away b { color: var(--away); }
 .bug-scorers em { font-style: normal; color: var(--red); font-weight: 600; }
+/* Sent off: a little red card before the name */
+.bug-red { white-space: nowrap; color: inherit; font-weight: 500; }
+.bug-red + .bug-red { margin-left: 8px; }
+.bug-red i { display: inline-block; width: 8px; height: 11px; margin-right: 4px; border-radius: 1.5px; background: var(--red); vertical-align: -1px; transform: rotate(6deg); }
 
 /* ── Pitch ── */
 /* Tilted back like a broadcast camera: pivoting on the near (bottom) edge keeps it full width while
@@ -194,6 +203,16 @@ body {
 .player.celebrate .body { animation: hop .4s ease-in-out 6 alternate both; }
 @keyframes hop { to { transform: translateY(-12px); } }
 .player.beaten { opacity: .55; }
+/* Goal celebrations: a knee slide into place, or the shirt off and swung round overhead */
+.player .ft-icon { font-size: 12px; text-anchor: middle; }
+/* Full time: applauding the fans; the coach strolls with the team */
+.coach.stroll { transition: transform 2.6s ease-in-out; }
+.player.clap .ft-icon { animation: clap .3s ease-in-out infinite alternate; transform-box: fill-box; transform-origin: center; }
+@keyframes clap { to { transform: scale(.75); } }
+.player.celebrate.cel-slide .body { animation: knee-slide .9s .9s ease-out both; }
+@keyframes knee-slide { from { transform: translateY(-8px) rotate(0); } 40% { transform: rotate(-18deg) translateY(3px); } to { transform: rotate(-10deg) translateY(3px); } }
+.player .shirt-off { font-size: 14px; text-anchor: middle; transform-box: fill-box; transform-origin: center bottom; animation: shirt-swing .35s 1.2s ease-in-out infinite alternate; opacity: 0; }
+@keyframes shirt-swing { from { opacity: 1; transform: rotate(-35deg); } to { opacity: 1; transform: rotate(35deg); } }
 /* Bench on its feet during a fight */
 .player.up .body { animation: bounce .22s ease-in-out infinite alternate; }
 @keyframes bounce { to { transform: translateY(-4px); } }
@@ -209,10 +228,17 @@ body {
 .goal.glow.away .net-tint { fill: var(--away); }
 .goal.glow .net-tint { animation: goal-glow .6s ease-in-out infinite alternate; }
 .goal.glow.home .post, .goal.glow.home .frame { stroke: var(--home); }
+.goal.glow.home circle.post { fill: var(--home); }
+.goal.glow.away circle.post { fill: var(--away); }
 .goal.glow.away .post, .goal.glow.away .frame { stroke: var(--away); }
 .goal.glow { filter: drop-shadow(0 0 8px rgba(255, 255, 255, .5)) drop-shadow(7px 9px 3px rgba(6, 37, 18, .55)); }
 @keyframes goal-glow { from { opacity: .35; } to { opacity: .75; } }
-.dir-pill text { font-family: var(--f-label); font-weight: 800; font-size: 18px; letter-spacing: 3px; }
+.pitch-ends { display: flex; justify-content: space-between; align-items: center; padding: 0 2% 8px; }
+.end-tag { display: flex; align-items: center; gap: 8px; }
+.end-tag.right { flex-direction: row-reverse; }
+.dir-pill { font-family: var(--f-label); font-weight: 800; font-size: 15px; letter-spacing: 3px; padding: 4px 14px; border-radius: 999px; }
+.dir-pill.home { background: var(--home); color: var(--home-ink); }
+.dir-pill.away { background: var(--away); color: var(--away-ink); }
 
 /* Fourth official's substitution board */
 .sub-board rect { fill: #0b1016; stroke: #fff; stroke-width: 1.5; }
@@ -262,6 +288,8 @@ body {
 
 /* Referee: black kit, comes in to show cards */
 .ref { transition: transform 1.2s cubic-bezier(.25, .6, .3, 1); }
+/* Full time: the officials walk off last (the ball goes with the referee) */
+.ball.officials-off { transition: transform 5s linear; }
 .ref circle { fill: #111; stroke: #fff; stroke-width: 2; }
 .ref text { fill: #fff; font: 700 10px var(--f-body); text-anchor: middle; dominant-baseline: central; pointer-events: none; }
 .ref-card { stroke: #14231b; stroke-width: 1; transform-box: fill-box; transform-origin: bottom; animation: card-up .35s .9s ease-out both; }
@@ -300,11 +328,14 @@ body {
 .takeover.draw::before { background: #f4f6f8; box-shadow: 18px 0 0 var(--home), 36px 0 0 var(--away); }
 .takeover > * { position: relative; animation: tk-in .4s calc(var(--tk-delay, 0s) + .2s) ease-out both; }
 /* Goal: let the ball hit the net (and the net bulge) before the band sweeps in */
-.takeover.goal-tk { --tk-delay: 1.3s; }
+.takeover.goal-tk { --tk-delay: 1.3s; animation: tk-out .5s 2.6s ease-in forwards; }
+/* ...and it clears after a moment, so the celebration can be seen */
+@keyframes tk-out { to { opacity: 0; } }
 @keyframes sweep { from { transform: skewX(-14deg) translateX(-110%); } }
 @keyframes tk-in { from { opacity: 0; transform: translateX(-24px); } }
 .tk-team { font: 700 clamp(14px, 1.8vw, 22px)/1 var(--f-display); letter-spacing: .3em; text-transform: uppercase; }
 .tk-big { font: 900 clamp(72px, 13vw, 180px)/.82 var(--f-display); text-transform: uppercase; }
+.tk-big.tk-long { font-size: clamp(48px, 8.5vw, 116px); }
 .tk-who { font: 800 clamp(28px, 4vw, 52px)/1 var(--f-display); text-transform: uppercase; margin-top: 10px; }
 .tk-who small { font-weight: 600; font-size: .6em; margin-left: 10px; }
 .tk-score { font: 700 clamp(16px, 1.8vw, 22px)/1 var(--f-display); letter-spacing: .08em; margin-top: 8px; }
@@ -410,7 +441,7 @@ body {
 .feed li.is-goal { background: var(--goal-wash); }
 .feed li.is-goal .txt { font-weight: 600; }
 .feed .min { font-family: var(--f-display); font-weight: 700; font-size: 19px; color: var(--ink); font-variant-numeric: tabular-nums; text-align: right; }
-.feed .tag { font-family: var(--f-label); font-weight: 700; font-size: 13px; letter-spacing: .08em; margin-right: 7px; }
+.feed .tag { font-family: var(--f-label); font-weight: 700; font-size: 13px; letter-spacing: .08em; margin-right: 3px; }
 .feed .tag.home { color: var(--home); }
 .feed .tag.away { color: var(--away); }
 .feed .sys { color: #b3c2d1; font-style: italic; }
@@ -541,8 +572,7 @@ body {
 .player.heading-now .body { animation: hop .26s .7s ease-out 2 alternate; }
 
 /* Formation tag under each direction pill; pops when the shape changes */
-.dir-pill .formation-text { font-family: var(--f-label); font-weight: 700; font-size: 13px; letter-spacing: 2px; fill: #fff; }
-.formation-tag { transform-box: fill-box; transform-origin: center; animation: formation-pop .5s ease-out; }
+.formation-tag { display: inline-block; font-family: var(--f-label); font-weight: 700; font-size: 13px; letter-spacing: 2px; color: #fff; background: rgba(7, 11, 16, .72); padding: 3px 10px; border-radius: 999px; animation: formation-pop .5s ease-out; }
 @keyframes formation-pop { 0% { transform: scale(1.5); opacity: 0; } 100% { transform: none; opacity: 1; } }
 
 .site-footer { margin-top: 24px; padding: 16px 0; border-top: 1px solid var(--line); text-align: center; font-size: 12px; color: var(--muted); }

@@ -9,14 +9,14 @@ const VAR_OVERTURN = 0.35;
 const newId = () => Math.random().toString(36).substr(2, 9);
 import { DISSENT_REASONS, OUT_OF_BOX_REASONS, RED_REASONS, YELLOW_REASONS, rosterFor } from '../utils/gameUtils';
 import { buildLineup } from '../utils/lineup';
-import { buildMoods, keeperRage, moodKey, pickOutburst, tacticalChange, weightedPick } from '../utils/emotions';
+import { buildMoods, moodKey, subReaction, pickOutburst, tacticalChange, weightedPick } from '../utils/emotions';
 import { Position, formationOf, isForward, positionOf, roleOf } from '../utils/formations';
-import { GOOD_FIT, pickSub } from '../utils/squads';
-import { planSetPiece } from '../utils/setPieces';
+import { GOOD_FIT, pickSub, takerFor } from '../utils/squads';
+import { cornerSide, planSetPiece } from '../utils/setPieces';
+import { OWN_GOAL_CHANCE, planOwnGoal, planShot } from '../utils/shooting';
+import { SOLO_RUN_WEIGHT, inTheBox, isStar, planSoloRun } from '../utils/soloRuns';
 import { freeKickHasWall } from '../components/Pitch';
 
-/** Chance that a goal or shot in open play is a header. */
-const HEADER_CHANCE = 0.22;
 /** Keeper rushing out of the box: chance they're booked for it (and that it's a red), or beaten to the ball. */
 const RUSH_BOOKED = 0.14, RUSH_RED = 0.25, RUSH_BEATEN = 0.13;
 /** From this minute, a losing side may send its keeper up for a corner. */
@@ -33,7 +33,7 @@ export const useGameActions = (
         const actionTypes = [
             'goal', 'yellow_card', 'red_card', 'penalty', 'foul',
             'substitution', 'injury', 'offside', 'save', 'possession_change',
-            'shot_on_target', 'shot_off_target', 'throw_in', 'bench_card', 'coach_clash', 'outburst', 'sweep'
+            'shot_on_target', 'shot_off_target', 'throw_in', 'bench_card', 'coach_clash', 'outburst', 'sweep', 'solo_run'
         ] as const;
 
         const team = Math.random() > state.possessionHome / 100 ? 'away' : 'home';
@@ -56,6 +56,8 @@ export const useGameActions = (
         const avg = (f: (m: (typeof xi)[number]['mood']) => number) => xi.length ? xi.reduce((t, p) => t + f(p.mood), 0) / xi.length : 50;
         const frus = avg(m => m.frustration) / 100, energy = avg(m => m.energy) / 100, conf = avg(m => m.confidence) / 100;
         const count = (e: string) => xi.filter(p => p.emotion === e).length;
+        // Star players on the pitch, who can take on the defence on their own (see the Solo runs setting)
+        const stars = lineup.onPitch.filter(p => p !== lineup.goalkeeper && isStar(p));
 
         const weights = [
             5 * (0.75 + conf * 0.5) * (0.85 + energy * 0.3), // goal
@@ -67,6 +69,7 @@ export const useGameActions = (
             10, 12, 20, 12,
             10 * (1 + count('cocky') * 0.1),                 // shot off target
             14, 2, 1, 22, 7,                                 // throw-in, bench card, coach clash, outburst, keeper rushing out
+            stars.length ? SOLO_RUN_WEIGHT[state.soloRuns] * (0.8 + conf * 0.4) : 0, // solo run
         ];
         let random = Math.random() * weights.reduce((a, b) => a + b, 0);
         let typeIndex = 0;
@@ -103,7 +106,7 @@ export const useGameActions = (
             switch (type) {
                 case 'foul': case 'yellow_card': case 'red_card':
                     return 1 + m.frustration / 25 + (f.emotion === 'aggressive' || f.emotion === 'bully' ? 3 : 0);
-                case 'goal': case 'shot_on_target': return 1 + m.confidence / 40;
+                case 'goal': case 'shot_on_target': case 'solo_run': return 1 + m.confidence / 40;
                 case 'shot_off_target': return 1 + (f.emotion === 'cocky' ? 3 : 0) + (100 - m.energy) / 50;
                 case 'injury': return 1 + (100 - m.energy) / 25;
                 // Coach takes off the tired, the sulking and anyone on a booking
@@ -136,7 +139,8 @@ export const useGameActions = (
         }
 
         // A substitution needs a free sub and someone on the bench
-        if (type === 'substitution' && !canSub) return;
+        // (and only one change at a time per team waits at halfway)
+        if (type === 'substitution' && (!canSub || state.subsWaiting.some(w => w.team === team))) return;
 
         // The two coaches square up on the touchline; it can end in a card for either, both, or neither
         if (type === 'coach_clash') {
@@ -190,7 +194,7 @@ export const useGameActions = (
             || ((type === 'injury' || type === 'red_card') && Math.random() < 0.1);
         // Offside: only someone playing up front gets caught beyond the defence (strikers, the #10, centre mids)
         const forwards = pool.filter(p => isForward(roleOf(shape, lineup.slot[p])));
-        const from = type === 'substitution' ? replaceable : type === 'offside' && forwards.length ? forwards : pool;
+        const from = type === 'solo_run' ? stars : type === 'substitution' ? replaceable : type === 'offside' && forwards.length ? forwards : pool;
         const player = keeperInvolved ? goalkeeper : (weightedPick(from, moodWeight) ?? pickFrom(from));
 
         const action: GameAction = {
@@ -201,9 +205,20 @@ export const useGameActions = (
             minute: state.gameTime
         };
 
-        if (type === 'goal' || type === 'shot_on_target' || type === 'shot_off_target') action.header = Math.random() < HEADER_CHANCE;
+        // Who shoots and from where go together. Now and then a defender puts it in their own net instead.
+        if (type === 'goal' || type === 'shot_on_target' || type === 'shot_off_target') {
+            const own = type === 'goal' && Math.random() < OWN_GOAL_CHANCE ? planOwnGoal(state.players, state.actions, team) : null;
+            Object.assign(action, own ?? planShot(type, state.players, state.actions, team, moodWeight) ?? {});
+        }
         // Where the ball goes after a shot: deflected or tipped behind for a corner, or kept in play
         if (type === 'shot_off_target') action.deflected = Math.random() < 0.3;
+        // Fouls: what was done, and to whom
+        if (type === 'foul') {
+            const kinds = ['slide', 'high', 'push', 'ankle', 'barge', 'trip'] as const;
+            action.foul = kinds[Math.floor(Math.random() * kinds.length)];
+            const theirs = buildLineup(state.players, state.actions, team === 'home' ? 'away' : 'home');
+            action.opponent = pickFrom(theirs.onPitch.filter(p => p !== theirs.goalkeeper));
+        }
         if (type === 'shot_on_target' || type === 'save') action.parried = Math.random() < 0.4;
         // Bookings: usually a foul, sometimes dissent aimed at the referee or a linesman
         if (type === 'yellow_card' || type === 'red_card') {
@@ -247,7 +262,10 @@ export const useGameActions = (
 
         if (type === 'substitution') {
             action.replacementPlayer = pickSub(lineup.bench, positionFor(player), GOOD_FIT);
-            dispatch({ type: 'UPDATE_SUBS_USED', payload: { team } });
+            action.reaction = subReaction(state.players, state.actions, team, player, state.gameTime);
+            // A change can only be made when the ball's dead: it waits for the next stoppage (counted then)
+            if (action.replacementPlayer) dispatch({ type: 'WAIT_SUB', payload: action });
+            return;
         }
 
         // Yellow card: track per player per team; 2nd yellow = sending off
@@ -289,6 +307,7 @@ export const useGameActions = (
             if (sub) {
                 // Count unchanged
                 action.replacementPlayer = sub;
+                action.reaction = 'hurt';
                 dispatch({ type: 'UPDATE_SUBS_USED', payload: { team } });
                 if (player === goalkeeper) setKeeper(direct ?? stopgap);
             } else {
@@ -299,11 +318,13 @@ export const useGameActions = (
         }
 
         if (type === 'penalty') {
+            // The designated taker steps up, if they're on
+            action.player = takerFor(team, 'penalty', lineup.onPitch) ?? player;
             const outcomes: ('blocked' | 'missed' | 'scored')[] = ['blocked', 'missed', 'scored'];
             action.subAction = outcomes[Math.floor(Math.random() * outcomes.length)];
         }
         // VAR review: play stops with the ball in the net; COMPLETE_STOPPAGE gives or rules out the goal
-        if (type === 'goal' && Math.random() < VAR_CHANCE) {
+        if (type === 'goal' && !action.ownGoal && Math.random() < VAR_CHANCE) {
             const other = team === 'home' ? 'away' : 'home';
             const otherLineup = buildLineup(state.players, state.actions, other);
             const reasons = ['offside', 'handball', 'foul'] as const;
@@ -317,15 +338,6 @@ export const useGameActions = (
             dispatch({ type: 'STOP_PLAY', payload: action });
             return;
         }
-        if (type === 'goal') {
-            dispatch({
-                type: 'UPDATE_SCORE',
-                payload: {
-                    homeScore: team === 'home' ? state.homeScore + 1 : state.homeScore,
-                    awayScore: team === 'away' ? state.awayScore + 1 : state.awayScore
-                }
-            });
-        }
 
         if (type === 'possession_change') {
             const shift = Math.floor(Math.random() * 5) + 1;
@@ -335,6 +347,15 @@ export const useGameActions = (
             dispatch({ type: 'UPDATE_POSSESSION', payload: newPossession });
         }
 
+        // Injury with no foul: once the player's been seen to (or replaced), the referee restarts with a
+        // drop ball where play stopped, to a teammate (their side had the ball)
+        let dropBall: GameAction | undefined;
+        if (type === 'injury') {
+            const mates = buildLineup(state.players, state.actions, team).onPitch.filter(p => p !== player && p !== goalkeeper);
+            const to = pickFrom(mates);
+            if (to) dropBall = { id: newId(), type: 'drop_ball', team, player: to, minute: state.gameTime, restartOf: action.id };
+            if (action.replacementPlayer) action.next = dropBall;
+        }
         if (type === 'injury') {
             dispatch({ type: 'UPDATE_ADDED_TIME', payload: Math.min(5, state.addedTime + Math.floor(Math.random() * 2) + 1) });
         }
@@ -346,15 +367,70 @@ export const useGameActions = (
             return;
         }
 
+        // Corner to the attacking side, taken by one of their outfield players
+        const cornerFor = (side: 'home' | 'away'): GameAction | undefined => {
+            // Losing with time running out: the keeper goes up as well
+            const behind = side === 'home' ? state.awayScore - state.homeScore : state.homeScore - state.awayScore;
+            const chasing = behind > 0 && state.gameTime >= KEEPER_UP_FROM;
+            const L = buildLineup(state.players, state.actions, side);
+            // The designated taker for that side, if they're on
+            const id = newId();
+            const role = cornerSide({ id, type: 'corner', team: side, player: '', minute: state.gameTime }, state.homeRightFirst) === 'right' ? 'cornerRight' : 'cornerLeft';
+            const taker = takerFor(side, role, L.onPitch) ?? pickFrom(L.onPitch.filter(p => p !== L.goalkeeper));
+            return taker ? planSetPiece({
+                id, type: 'corner', team: side, player: taker, minute: state.gameTime,
+                ...(chasing && Math.random() < KEEPER_UP_CHANCE ? { keeperUp: true } : {}),
+            }, state.players, state.actions, true) : undefined;
+        };
+
+        // After a shot: saved, the keeper holds on and then releases it, or tips it behind for a corner;
+        // wide, it's a goal kick, or a corner if it came off a defender
+        const withRestart = (shot: GameAction): GameAction => {
+            const other = team === 'home' ? 'away' : 'home';
+            const keeper = buildLineup(state.players, state.actions, other).goalkeeper;
+            if (shot.parried || shot.deflected) return { ...shot, next: cornerFor(team) };
+            if (shot.type !== 'goal' && keeper) return { ...shot, next: {
+                id: newId(), type: shot.type === 'shot_on_target' ? 'keeper_release' : 'goal_kick', team: other, player: keeper, minute: state.gameTime, restartOf: shot.id,
+            } };
+            return shot;
+        };
+
+        // Solo run: a star takes on the defence, beating up to seven. Play stops while it's shown, then
+        // it ends in a shot, a foul (free kick, or a penalty in the box), a tackle, or a pass.
+        if (type === 'solo_run') {
+            const run = planSoloRun(state.players, state.actions, team, player, state.gameTime, action.id);
+            if (!run) return;
+            const end = run.path![run.path!.length - 1];
+            if (run.runEnd === 'goal' || run.runEnd === 'shot_on_target' || run.runEnd === 'shot_off_target') {
+                run.next = withRestart({
+                    id: newId(), type: run.runEnd, team, player, minute: state.gameTime, spot: end, solo: true,
+                    ...(run.runEnd === 'shot_on_target' ? { parried: Math.random() < 0.4 } : run.runEnd === 'shot_off_target' ? { deflected: Math.random() < 0.3 } : {}),
+                });
+            } else if (run.runEnd === 'fouled' && inTheBox(end)) {
+                const outcomes = ['blocked', 'missed', 'scored', 'scored'] as const;
+                run.next = { id: newId(), type: 'penalty', team, player: takerFor(team, 'penalty', lineup.onPitch) ?? player, minute: state.gameTime, subAction: outcomes[Math.floor(Math.random() * outcomes.length)] };
+            } else if (run.runEnd === 'fouled') {
+                const soFar = [...state.actions, run];
+                const kick: GameAction = { id: newId(), type: 'free_kick', team, player: takerFor(team, 'freeKick', lineup.onPitch) ?? player, minute: state.gameTime, restartOf: run.id };
+                run.next = planSetPiece(kick, state.players, soFar, freeKickHasWall(kick, soFar, state.homeRightFirst));
+            }
+            dispatch({ type: 'STOP_PLAY', payload: run });
+            return;
+        }
+
+        // Shots: the ball comes to the shooter, then it's hit. COMPLETE_STOPPAGE logs it (with the goal, if
+        // it goes in) and `next` follows (see withRestart).
+        if (type === 'goal' || type === 'shot_on_target' || type === 'shot_off_target') {
+            dispatch({ type: 'STOP_PLAY', payload: withRestart(action) });
+            return;
+        }
+
         dispatch({ type: 'ADD_ACTION', payload: action });
         dispatch({ type: 'SET_RECENT_ACTION', payload: action });
 
-        // Goal: play stops for the celebration, then a kick-off from the centre spot.
-        // The beaten keeper turns on the defence.
-        if (type === 'goal') {
-            const rage = keeperRage(state.players, [...state.actions, action], action);
-            if (rage) dispatch({ type: 'ADD_ACTION', payload: rage });
-            dispatch({ type: 'HOLD_PLAY' });
+        // Injured, nobody to come on: play waits while they go off, then the drop ball
+        if (type === 'injury') {
+            dispatch({ type: 'HOLD_PLAY', payload: dropBall });
             return;
         }
         // Keeper out of the box: play pauses on the dash, then carries on, or the ball rolls into the empty net
@@ -368,7 +444,7 @@ export const useGameActions = (
             const other = team === 'home' ? 'away' : 'home';
             const soFar = [...state.actions, ...events];
             const L = buildLineup(state.players, soFar, other);
-            const taker = pickFrom(L.onPitch.filter(p => p !== L.goalkeeper));
+            const taker = takerFor(other, 'freeKick', L.onPitch) ?? pickFrom(L.onPitch.filter(p => p !== L.goalkeeper));
             if (!taker) return null;
             const kick: GameAction = {
                 id: newId(), type: 'free_kick', team: other, player: taker, minute: state.gameTime, restartOf: action.id,
@@ -388,41 +464,11 @@ export const useGameActions = (
             return;
         }
 
-        // Corner to the attacking side, taken by one of their outfield players
-        const cornerFor = (side: 'home' | 'away') => {
-            // Losing with time running out: the keeper goes up as well
-            const behind = side === 'home' ? state.awayScore - state.homeScore : state.homeScore - state.awayScore;
-            const chasing = behind > 0 && state.gameTime >= KEEPER_UP_FROM;
-            const L = buildLineup(state.players, state.actions, side);
-            const taker = pickFrom(L.onPitch.filter(p => p !== L.goalkeeper));
-            if (taker) dispatch({ type: 'STOP_PLAY', payload: planSetPiece({
-                id: newId(), type: 'corner', team: side, player: taker, minute: state.gameTime,
-                ...(chasing && Math.random() < KEEPER_UP_CHANCE ? { keeperUp: true } : {}),
-            }, state.players, state.actions, true) });
-        };
-
-        // Keeper catches it: holds on a couple of seconds, then rolls it out or punts it
-        // (or tips it behind, which is a corner to the attackers)
-        if (type === 'shot_on_target' || type === 'save') {
-            const keeperTeam = type === 'save' ? team : (team === 'home' ? 'away' : 'home');
-            if (action.parried) { cornerFor(keeperTeam === 'home' ? 'away' : 'home'); return; }
-            const keeper = type === 'save' ? player : buildLineup(state.players, state.actions, keeperTeam).goalkeeper;
-            if (keeper) dispatch({ type: 'STOP_PLAY', payload: {
-                id: newId(), type: 'keeper_release', team: keeperTeam, player: keeper, minute: state.gameTime,
-            } satisfies GameAction });
-            return;
-        }
-
-        // Wide shot: off a defender and behind is a corner; untouched, it's a goal kick
-        if (type === 'shot_off_target') {
-            const other = team === 'home' ? 'away' : 'home';
-            const keeper = buildLineup(state.players, state.actions, other).goalkeeper;
-            if (action.deflected) cornerFor(team);
-            else if (keeper) {
-                dispatch({ type: 'STOP_PLAY', payload: {
-                    id: Math.random().toString(36).substr(2, 9), type: 'goal_kick', team: other, player: keeper, minute: state.gameTime,
-                } satisfies GameAction });
-            }
+        // Big save: the keeper holds on a couple of seconds, then rolls it out or punts it (or it goes behind)
+        if (type === 'save') {
+            const next = action.parried ? cornerFor(team === 'home' ? 'away' : 'home')
+                : { id: newId(), type: 'keeper_release', team, player, minute: state.gameTime } satisfies GameAction;
+            if (next) dispatch({ type: 'STOP_PLAY', payload: next });
             return;
         }
 

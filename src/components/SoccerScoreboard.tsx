@@ -5,9 +5,10 @@ import { gameReducer, initialState } from '@/store/GameReducer';
 import { useGameActions } from '../hooks/useGameActions';
 import { BallStyle, GameActionType, GameState } from '@/types/game';
 import { getMatchStatus, isGoal } from '@/utils/gameUtils';
-import { teamTalk } from '@/utils/emotions';
+import { handshakeSnub, teamTalk } from '@/utils/emotions';
 import { DEFAULT_FORMATION } from '@/utils/formations';
 import { drawCoaches } from '@/utils/squads';
+import { SOLO_STEP_MS, SoloRuns } from '@/utils/soloRuns';
 import ScoreDisplay from '@/components/ScoreDisplay';
 import GameEvents from '@/components/GameEvents';
 import MatchTimeline from '@/components/MatchTimeline';
@@ -34,7 +35,8 @@ const PREMATCH: [NonNullable<GameState['preMatch']>, number][] = [
     ['regroup', 1500],    // the captains walk back to their lines first
     ['stepforward', 900], // DOM step straight forward, clear of the FLBK line, before walking along it
     ['handshake', 9600],  // single file round the FLBK line and back, 0.3 s apart (last one: 3 s + ~6.3 s walk)
-    ['settle', 300],      // hand DOM back from the walk animation to normal moves, so they jog into shape like FLBK  // DOM walk over and along the FLBK line, shaking every hand, then settle
+    ['settle', 300],
+    ['scuffle', 2800],    // only when someone refuses to shake hands (see handshakeSnub): they square up, the referee steps in      // hand DOM back from the walk animation to normal moves, so they jog into shape like FLBK  // DOM walk over and along the FLBK line, shaking every hand, then settle
     ['positions', 1800],
 ];
 /**
@@ -43,7 +45,9 @@ const PREMATCH: [NonNullable<GameState['preMatch']>, number][] = [
  */
 export const HALFTIME_MS = 7600;
 /** Everything from pressing Kick off to the first whistle. */
-export const TOSS_MS = PREMATCH.reduce((t, [, ms]) => t + ms, 0);
+export const SCUFFLE_MS = PREMATCH.find(([p]) => p === 'scuffle')![1];
+/** Kick-off is this long after the button (plus SCUFFLE_MS when there's a handshake snub). */
+export const TOSS_MS = PREMATCH.reduce((t, [, ms]) => t + ms, 0) - SCUFFLE_MS;
 
 /** Stoppages: [time from the whistle to the kick / throw / swap, then time before play restarts], in ms. */
 const STOPPAGE_MS: Partial<Record<GameActionType, [number, number]>> = {
@@ -58,13 +62,21 @@ const STOPPAGE_MS: Partial<Record<GameActionType, [number, number]>> = {
     yellow_card: [0, 2000],
     red_card: [0, 2600],
     keeper_release: [2000, 900],
+    shot_on_target: [0, 1100], // the save, or the miss, after SHOT_MS
+    shot_off_target: [0, 1100],
     goal: [5200, 1800], // VAR: check, on-field review, decision (see Pitch); then, if ruled out, a pause before the free kick
     goal_kick: [2200, 1000],
     throw_in: [2100, 900],
+    drop_ball: [1600, 800], // the referee walks over and drops it, then play goes on
 };
-const SUB_MS: [number, number] = [1800, 1400];
+/** Substitution: the player walks to the touchline and slaps hands with the sub; then the sub runs on and they go to the bench. */
+const SUB_MS: [number, number] = [2600, 1900];
 /** Header or direct shot from a set piece: follows as soon as the delivery arrives, then time to see the result. */
 const DELIVERY_MS = 950, SET_PIECE_SHOT_MS: [number, number] = [40, 1300];
+/** Open play: the ball reaches whoever is shooting (it takes 1.2 s to travel), then it's hit. */
+const SHOT_MS = 1150;
+/** Solo run: the time to beat each player (SOLO_STEP_MS, the beat Pitch moves the ball on), then a pause before what comes next. */
+const SOLO_RUN_MS: [number, number] = [SOLO_STEP_MS, 500];
 /** Free kick within range: time for the wall to line up and the referee to spray the lines (SPRAY_MS in Pitch), then to watch it jump and the ball fly in. */
 const WALL_FK_MS: [number, number] = [5000, 1600];
  /** Goal: celebration, then players line up for the kick-off, in ms. */
@@ -80,6 +92,8 @@ const flipCoin = () => ({
     // A different match ball each game
     ballStyle: BALL_STYLES[Math.floor(Math.random() * BALL_STYLES.length)],
 });
+/** Solo runs setting: off, now and then, or lots. */
+const SOLO_OPTIONS: [SoloRuns, string][] = [['off', 'Off'], ['on', 'On'], ['lots', 'Lots']];
 const BALL_STYLES: BallStyle[] = ['classic', 'floodlight', 'arc', 'comet'];
 
 const SoccerScoreboard = () => {
@@ -88,12 +102,13 @@ const SoccerScoreboard = () => {
     // Clock stays stopped from a penalty award or substitution until shortly after it plays out
     const stoppage = !!state.pendingStoppage || state.stoppageDone;
     // Outbursts don't stop play, so stoppage timing follows the last play event
-    const lastAction = state.actions.findLast(a => a.type !== 'outburst' && a.type !== 'tactics');
+    const lastAction = state.actions.findLast(a => a.type !== 'outburst' && a.type !== 'tactics' && !a.celebrating);
     const lastType = lastAction?.type;
     const lastWallKick = !!lastAction && freeKickHasWall(lastAction, state.actions, state.homeRightFirst);
     const lastIsGoal = !!lastAction && isGoal(lastAction);
     const lastLeadsToShot = !!lastAction?.next?.from;
     const lastFromSetPiece = !!lastAction?.from;
+    const lastHasNext = !!lastAction?.next;
     const { generateGameAction } = useGameActions(state, dispatch);
     const status = getMatchStatus(state);
 
@@ -147,7 +162,9 @@ const SoccerScoreboard = () => {
     useEffect(() => {
         if (!state.pendingStoppage) return;
         // A free kick within range takes longer: the wall lines up and the box fills before it's taken
-        const ms = state.pendingStoppage.from ? SET_PIECE_SHOT_MS[0] : freeKickHasWall(state.pendingStoppage, state.actions, state.homeRightFirst) ? WALL_FK_MS[0] : stoppageMs(state.pendingStoppage.type)[0];
+        const p = state.pendingStoppage;
+        const ms = p.type === 'solo_run' ? SOLO_RUN_MS[0] * ((p.beat?.length ?? 0) + 1)
+            : p.spot && !p.struck ? (p.solo ? 450 : SHOT_MS) : state.pendingStoppage.from ? SET_PIECE_SHOT_MS[0] : freeKickHasWall(state.pendingStoppage, state.actions, state.homeRightFirst) ? WALL_FK_MS[0] : stoppageMs(state.pendingStoppage.type)[0];
         const t = setTimeout(() => dispatch({ type: 'COMPLETE_STOPPAGE' }), ms);
         return () => clearTimeout(t);
         // only a new stoppage restarts the timer
@@ -161,9 +178,10 @@ const SoccerScoreboard = () => {
         const t = lastIsGoal && !state.kickoffSetup
             ? setTimeout(() => dispatch({ type: 'GOAL_KICKOFF' }), CELEBRATE_MS)
             : setTimeout(() => dispatch({ type: 'PLAY_ON' }), lastIsGoal ? KICKOFF_MS
+                : lastType === 'solo_run' ? (lastHasNext ? SOLO_RUN_MS[1] : 1400)
                 : lastLeadsToShot ? DELIVERY_MS : lastFromSetPiece ? SET_PIECE_SHOT_MS[1] : lastWallKick ? WALL_FK_MS[1] : stoppageMs(lastType)[1]);
         return () => clearTimeout(t);
-    }, [state.stoppageDone, state.kickoffSetup, lastType, lastIsGoal, lastWallKick, lastLeadsToShot, lastFromSetPiece]);
+    }, [state.stoppageDone, state.kickoffSetup, lastType, lastIsGoal, lastWallKick, lastLeadsToShot, lastFromSetPiece, lastHasNext]);
 
     // Half-time break, then the second half starts at 46'
     useEffect(() => {
@@ -182,13 +200,17 @@ const SoccerScoreboard = () => {
     useEffect(() => {
         if (!state.isTossing) return;
         // START_TOSS already set the first phase; step through the rest, then the whistle
+        // (the scuffle only if someone refuses to shake hands)
+        const phases = handshakeSnub(state.players, state.actions) ? PREMATCH : PREMATCH.filter(([p]) => p !== 'scuffle');
         let at = 0;
-        const ts = PREMATCH.slice(1).map(([phase], i) => {
-            at += PREMATCH[i][1];
+        const ts = phases.slice(1).map(([phase], i) => {
+            at += phases[i][1];
             return setTimeout(() => dispatch({ type: 'SET_PREMATCH', payload: phase }), at);
         });
-        ts.push(setTimeout(() => dispatch({ type: 'END_TOSS' }), TOSS_MS));
+        ts.push(setTimeout(() => dispatch({ type: 'END_TOSS' }), at + phases[phases.length - 1][1]));
         return () => ts.forEach(clearTimeout);
+        // only a new toss restarts the timers
+        // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [state.isTossing]);
 
     // Full time: briefly flash the winning side
@@ -239,6 +261,14 @@ const SoccerScoreboard = () => {
                             <button key={s} aria-pressed={speed === s} onClick={() => setSpeed(s)}
                                 aria-label={`${s} match minute${s === 1 ? '' : 's'} per second`}>
                                 {s}×
+                            </button>
+                        ))}
+                    </div>
+                    <div className="seg" role="group" aria-label="Solo runs by star players">
+                        <span className="seg-label">Solo runs</span>
+                        {SOLO_OPTIONS.map(([value, label]) => (
+                            <button key={value} aria-pressed={state.soloRuns === value} onClick={() => dispatch({ type: 'SET_SOLO_RUNS', payload: value })}>
+                                {label}
                             </button>
                         ))}
                     </div>

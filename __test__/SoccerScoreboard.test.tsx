@@ -14,6 +14,8 @@ jest.mock('../src/server/mirage', () => ({
     initializeMirageServer: jest.fn()
 }));
 jest.mock('../src/hooks/useGameActions');
+// No handshake snub, so kick-off is always TOSS_MS after the button
+jest.mock('../src/utils/emotions', () => ({ ...jest.requireActual('../src/utils/emotions'), handshakeSnub: () => null }));
 jest.mock('../src/components/ScoreDisplay');
 jest.mock('../src/components/GameEvents');
 jest.mock('../src/components/MatchTimeline');

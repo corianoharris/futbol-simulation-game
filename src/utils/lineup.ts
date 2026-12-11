@@ -19,6 +19,8 @@ export type Lineup = {
     number: Record<string, number>;
     yellows: Record<string, number>;
     sentOff: Set<string>;
+    /** Minute each sent-off player got their red (a second yellow counts) */
+    sentOffAt: Record<string, number>;
 };
 
 /**
@@ -37,6 +39,8 @@ export const buildLineup = (players: string[], actions: GameAction[], side: Side
     onPitch.forEach((name, i) => { slot[name] = i; });
     const yellows: Record<string, number> = {};
     const sentOff = new Set<string>();
+    const sentOffAt: Record<string, number> = {};
+    let minute = 0;
     let goalkeeper = onPitch[0] ?? '';
 
     const leave = (name: string) => {
@@ -55,10 +59,12 @@ export const buildLineup = (players: string[], actions: GameAction[], side: Side
             if (yellows[name] < 2) return;
         }
         sentOff.add(name);
+        sentOffAt[name] ??= minute;
         leave(name);
     };
 
     for (const a of actions) {
+        minute = a.minute;
         // Altercations can card players on both sides, so check them before filtering by team
         if (a.type === 'altercation') {
             for (const c of a.cards ?? []) if (c.team === side) card(c.player, c.card);
@@ -80,7 +86,7 @@ export const buildLineup = (players: string[], actions: GameAction[], side: Side
                 if (a.player === 'coach') break;
                 if (a.benchCard === 'red') {
                     const b = bench.indexOf(a.player);
-                    if (b >= 0) { bench.splice(b, 1); off.push(a.player); sentOff.add(a.player); }
+                    if (b >= 0) { bench.splice(b, 1); off.push(a.player); sentOff.add(a.player); sentOffAt[a.player] ??= a.minute; }
                 } else {
                     yellows[a.player] = (yellows[a.player] ?? 0) + 1;
                 }
@@ -97,5 +103,5 @@ export const buildLineup = (players: string[], actions: GameAction[], side: Side
         }
     }
 
-    return { onPitch, goalkeeper, bench, off, slot, number, yellows, sentOff };
+    return { onPitch, goalkeeper, bench, off, slot, number, yellows, sentOff, sentOffAt };
 };

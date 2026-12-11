@@ -29,6 +29,16 @@ describe('buildLineup', () => {
         expect(home.slot['Home 14']).toBe(home.slot['Home 10']);
     });
 
+    it('records the minute of each sending off (a second yellow counts from the second)', () => {
+        const actions = [
+            act({ type: 'yellow_card', team: 'away', player: 'Away 6', minute: 20 }),
+            act({ type: 'red_card', team: 'home', player: 'Home 4', minute: 33 }),
+            act({ type: 'yellow_card', team: 'away', player: 'Away 6', minute: 71 }),
+        ];
+        expect(buildLineup(players, actions, 'home').sentOffAt).toEqual({ 'Home 4': 33 });
+        expect(buildLineup(players, actions, 'away').sentOffAt).toEqual({ 'Away 6': 71 });
+    });
+
     it('applies altercation cards to both sides, including a second yellow', () => {
         const actions = [
             act({ type: 'yellow_card', team: 'away', player: 'Away 6' }),
