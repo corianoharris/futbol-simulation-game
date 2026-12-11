@@ -12,7 +12,7 @@ const TITLE: Record<GameActionType, string> = {
     substitution: 'Substitution', injury: 'Injury', offside: 'Offside', save: 'Save', possession_change: 'Turnover',
     shot_on_target: 'On target', shot_off_target: 'Off target', throw_in: 'Throw-in', goal_kick: 'Goal kick',
     free_kick: 'Free kick', keeper_release: 'Keeper', altercation: 'Flashpoint', bench_card: 'Touchline', coach_clash: 'Touchline clash',
-    outburst: 'Heat of the moment', tactics: 'Tactics',
+    outburst: 'Heat of the moment', tactics: 'Tactics', sweep: 'Keeper off the line',
 };
 /** Outbursts get their own heading. */
 const OUTBURST_TITLE: Record<string, string> = {
@@ -43,7 +43,7 @@ const RecentAction: React.FC<RecentActionProps> = ({ state }) => {
             if (s.type === 'corner') {
                 const last = actions[actions.length - 1];
                 const why = last?.parried ? 'Tipped round the post! ' : last?.deflected ? 'Off a defender and behind! ' : '';
-                return { ...base, title: 'Corner', text: `${why}${who} goes over to take it…` };
+                return { ...base, title: 'Corner', text: s.keeperUp ? `Everyone's up, even the keeper! ${who} to take it…` : `${why}${who} goes over to take it…` };
             }
             if (s.type === 'throw_in') return { ...base, title: 'Throw-in', text: `${s.opponent ? `${surname(s.opponent)} puts it out. ` : ''}${who} picks up the ball…` };
             if (s.type === 'goal_kick') return { ...base, title: 'Goal kick', text: `Wide! ${who} places it in the six-yard box…` };

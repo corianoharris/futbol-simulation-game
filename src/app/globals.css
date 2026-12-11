@@ -133,7 +133,8 @@ body {
 /* Tilted back like a broadcast camera: pivoting on the near (bottom) edge keeps it full width while
    the far side recedes and narrows, so nothing is clipped at the sides. The plane keeps its layout box,
    so the negative top margin takes back the height the tilt saves. Overlays stay flat. */
-.pitch-box { position: relative; perspective: 1400px; perspective-origin: 50% 100%; padding-bottom: 30px; }
+/* --strip: room under the pitch for the message bar, so it never covers the benches */
+.pitch-box { --strip: 76px; position: relative; perspective: 1400px; perspective-origin: 50% 100%; padding-bottom: var(--strip); }
 .pitch-plane {
   transform: rotateX(var(--tilt, 24deg)); transform-origin: 50% 100%; margin-top: -12.5%;
   border-radius: 10px; overflow: hidden; background: var(--pitch); box-shadow: 0 40px 80px rgba(0, 0, 0, .6);
@@ -172,6 +173,11 @@ body {
 .player.keeper.away circle { stroke: var(--away); }
 .player text { fill: #fff; font: 700 11px var(--f-body); text-anchor: middle; dominant-baseline: central; pointer-events: none; }
 .player.keeper text { fill: #14231b; }
+/* A keeper outside their box is a regular player: same colours as the rest of the team */
+.player.keeper circle { transition: fill .3s; }
+.player.keeper.out.home circle { fill: var(--home); stroke: #fff; }
+.player.keeper.out.away circle { fill: var(--away); stroke: #fff; }
+.player.keeper.out text { fill: #fff; }
 .player.on-ball circle { stroke: #ffe14d; stroke-width: 3.5; }
 /* Altercation: the two players shove at each other */
 .player.clash circle { stroke: var(--red); }
@@ -280,7 +286,7 @@ body {
 
 /* Goal / full-time takeover: a slanted band in the team colour sweeps across the pitch */
 .takeover {
-  position: absolute; inset: 0 0 30px 0; display: grid; align-content: center; gap: 4px; padding-left: 8%;
+  position: absolute; inset: 0 0 var(--strip) 0; display: grid; align-content: center; gap: 4px; padding-left: 8%;
   overflow: hidden; pointer-events: none; color: var(--home-ink); z-index: 2;
 }
 .takeover::before {
@@ -306,7 +312,7 @@ body {
 
 /* VAR review banner over the pitch */
 .var-check {
-  position: absolute; left: 50%; bottom: 22%; transform: translateX(-50%); display: flex; align-items: center; gap: 10px;
+  position: absolute; left: 50%; bottom: calc(var(--strip) + 16%); transform: translateX(-50%); display: flex; align-items: center; gap: 10px;
   background: rgba(10, 20, 14, .85); color: #fff; padding: 6px 14px 6px 6px; border-radius: 4px; font-size: 14px; white-space: nowrap;
 }
 .var-tag { background: #fff; color: #14231b; font: 800 15px var(--f-display); letter-spacing: .08em; padding: 3px 8px; border-radius: 2px; animation: var-pulse .8s ease-in-out infinite alternate; }
@@ -316,7 +322,7 @@ body {
 /* Coin toss: waits for the captains to reach the referee (--toss-delay), then the coin is flipped up
    from the centre circle, tumbling end over end and growing as it rises toward the camera, drops with
    a small bounce onto the winner's face, glints, and a ring bursts out in the winner's colour. */
-.toss { --toss-delay: 1.3s; --coin-peak: -64px; position: absolute; inset: 0 0 30px 0; pointer-events: none; }
+.toss { --toss-delay: 1.3s; --coin-peak: -64px; position: absolute; inset: 0 0 var(--strip) 0; pointer-events: none; }
 /* Lands just above the captains; the arc stays inside the pitch area so the coin is never clipped */
 .coin-stage { position: absolute; left: 50%; top: 30%; width: 0; height: 0; }
 .coin-air {
@@ -459,7 +465,9 @@ body {
   .bug-team { padding: 0 10px; font-size: 24px; }
   .bug-score { padding: 0 12px; gap: 8px; font-size: 30px; }
   .bug-clock { padding: 0 10px; font-size: 22px; min-width: 0; }
-  .pitch-box { padding-bottom: 30px; }
+  /* Seen from straight above on phones: bigger players, and the tilt makes browsers draw moving ones blurred */
+  .pitch-box { --strip: 70px; perspective: none; }
+  .pitch-plane { transform: none; margin-top: 0; }
   .third { height: 58px; }
   .third-min { padding: 0 10px; font-size: 22px; }
   .third-body { padding: 0 12px; }
@@ -472,8 +480,13 @@ body {
 }
 
 /* Emotions: an emoji over each player's head, speech bubbles, and coach body language */
-.emo { font-size: 11px; text-anchor: middle; dominant-baseline: central; pointer-events: none; animation: emo-pop .35s ease-out both; }
-.player .emo, .coach .emo { fill: initial; font: 11px sans-serif; }
+.emo { text-anchor: middle; dominant-baseline: central; pointer-events: none; animation: emo-pop .35s ease-out both; }
+.player .emo, .coach .emo { fill: initial; font: 20px sans-serif; }
+.player .emo.bench { font-size: 16px; } /* subs sit close together */
+@media (max-width: 560px) {
+  .player .emo, .coach .emo { font-size: 28px; }
+  .player .emo.bench { font-size: 19px; }
+}
 @keyframes emo-pop { from { transform: scale(0); opacity: 0; } }
 .player .emo-aggressive, .player .emo-bully { animation: emo-pop .35s ease-out both, emo-throb .5s .35s ease-in-out infinite alternate; }
 @keyframes emo-throb { to { transform: scale(1.25); } }
@@ -500,6 +513,32 @@ body {
 
 /* Free-kick wall: shoulder to shoulder, then everyone jumps as it's struck */
 .player.wall-jump .body { animation: hop .28s .15s ease-out 2 alternate; }
+
+/* Under each player: their name on wide screens, their position (GK, LB, ST…) on small ones. The bench always
+   shows positions, coaches their name. */
+.player text.pos, .player.keeper text.pos, .coach text.pos { fill: #fff; font: 700 11px var(--f-label); letter-spacing: .5px; paint-order: stroke; stroke: rgba(6, 37, 18, .85); stroke-width: 2.5px; }
+.player text.nm, .player.keeper text.nm { fill: #fff; font: 700 12px var(--f-label); letter-spacing: .3px; paint-order: stroke; stroke: rgba(6, 37, 18, .85); stroke-width: 2.5px; }
+.player text.pos.field { display: none; }
+@media (max-width: 900px) {
+  .player text.nm { display: none; }
+  .player text.pos.field { display: inline; }
+}
+@media (max-width: 560px) {
+  .player text.pos.field { font-size: 17px; stroke-width: 3.5px; transform: translateY(3px); }
+}
+
+/* Vanishing spray: blobs of foam land one after another (delays set in Pitch), then fade once the kick is taken */
+.foam { filter: drop-shadow(.6px 1px .4px rgba(6, 37, 18, .5)); transition: opacity 1.2s ease-out; }
+.foam circle { fill: #fff; transform-box: fill-box; transform-origin: center; animation: foam-puff .22s ease-out both; }
+.foam.fading { opacity: 0; }
+@keyframes foam-puff { from { transform: scale(0); opacity: 0; } 70% { transform: scale(1.35); opacity: 1; } }
+.ref.spraying { transition: transform 1s linear; }
+.ref .spray-can rect { fill: #f4f6f8; stroke: #14231b; stroke-width: .8; }
+.ref .spray-can .cap { fill: var(--red); }
+
+/* Headers: up as the cross arrives, or straight away in open play */
+.player.heading-cross .body { animation: hop .24s .55s ease-out 2 alternate; }
+.player.heading-now .body { animation: hop .26s .7s ease-out 2 alternate; }
 
 /* Formation tag under each direction pill; pops when the shape changes */
 .dir-pill .formation-text { font-family: var(--f-label); font-weight: 700; font-size: 13px; letter-spacing: 2px; fill: #fff; }

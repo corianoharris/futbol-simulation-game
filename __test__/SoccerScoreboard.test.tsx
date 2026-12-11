@@ -62,8 +62,8 @@ describe('SoccerScoreboard', () =>
         global.fetch = jest.fn(() =>
             Promise.resolve({
                 json: () => Promise.resolve([
-                    { id: 1, name: 'Player 1' },
-                    { id: 2, name: 'Player 2' }
+                    'Player 1',
+                    'Player 2'
                 ])
             })
         ) as jest.Mock;

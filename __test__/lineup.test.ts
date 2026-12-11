@@ -2,10 +2,10 @@ import { buildLineup } from '@/utils/lineup';
 import { buildCommentary, computeStats } from '@/utils/gameUtils';
 import { GameAction } from '@/types/game';
 
-// 26 FLBK names then 26 DOM names, like the Mirage roster
+// 18 FLBK names then 18 DOM names, like the Mirage roster
 const players = [
-    ...Array.from({ length: 26 }, (_, i) => `Home ${i + 1}`),
-    ...Array.from({ length: 26 }, (_, i) => `Away ${i + 1}`),
+    ...Array.from({ length: 18 }, (_, i) => `Home ${i + 1}`),
+    ...Array.from({ length: 18 }, (_, i) => `Away ${i + 1}`),
 ];
 
 const act = (a: Partial<GameAction> & Pick<GameAction, 'type' | 'team' | 'player'>): GameAction =>

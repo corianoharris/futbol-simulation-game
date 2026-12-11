@@ -1,5 +1,6 @@
 import { GameAction } from '../types/game';
 import { Side, rosterFor } from './gameUtils';
+import { profileOf } from './squads';
 
 export const XI_SIZE = 11;
 export const BENCH_SIZE = 7;
@@ -14,7 +15,7 @@ export type Lineup = {
     off: string[];
     /** Formation slot (0 = keeper, 1–10 outfield) for everyone who has played. */
     slot: Record<string, number>;
-    /** Shirt number: position in the squad list, so starters are 1–11 and subs 12–18. */
+    /** Shirt number (see utils/squads); anyone not listed there gets their place in the squad list. */
     number: Record<string, number>;
     yellows: Record<string, number>;
     sentOff: Set<string>;
@@ -27,7 +28,7 @@ export type Lineup = {
 export const buildLineup = (players: string[], actions: GameAction[], side: Side): Lineup => {
     const roster = rosterFor(players, side);
     const number: Record<string, number> = {};
-    roster.forEach((name, i) => { number[name] = i + 1; });
+    roster.forEach((name, i) => { number[name] = profileOf(name)?.number ?? i + 1; });
 
     const onPitch = roster.slice(0, XI_SIZE);
     const bench = roster.slice(XI_SIZE, XI_SIZE + BENCH_SIZE);
@@ -89,6 +90,8 @@ export const buildLineup = (players: string[], actions: GameAction[], side: Side
                 break;
         }
         if (a.newGoalkeeper) {
+            // An outfielder going in goal while a substitute comes on: the sub takes over their old spot
+            if (a.replacementPlayer && a.replacementPlayer !== a.newGoalkeeper) slot[a.replacementPlayer] = slot[a.newGoalkeeper] ?? 6;
             goalkeeper = a.newGoalkeeper;
             slot[goalkeeper] = 0;
         }

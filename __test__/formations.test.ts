@@ -1,12 +1,12 @@
-import { FORMATIONS, FORMATION_NAMES, formationOf, isDefender, isForward, roleOf } from '@/utils/formations';
-import { keeperRage, pickFormation, tacticalChange } from '@/utils/emotions';
+import { FORMATIONS, FORMATION_NAMES, formationOf, isDefender, isForward, positionLabel, positionOf, roleOf } from '@/utils/formations';
+import { keeperRage, tacticalChange } from '@/utils/emotions';
 import { buildCommentary } from '@/utils/gameUtils';
 import { gameReducer, initialState } from '@/store/GameReducer';
 import { GameAction } from '@/types/game';
 
 const players = [
-    ...Array.from({ length: 26 }, (_, i) => `Home ${i + 1}`),
-    ...Array.from({ length: 26 }, (_, i) => `Away ${i + 1}`),
+    ...Array.from({ length: 18 }, (_, i) => `Home ${i + 1}`),
+    ...Array.from({ length: 18 }, (_, i) => `Away ${i + 1}`),
 ];
 let n = 0;
 const act = (a: Partial<GameAction> & Pick<GameAction, 'type' | 'team' | 'player'>): GameAction =>
@@ -33,7 +33,7 @@ describe('formations', () => {
     });
 
     it('reads the current shape from the match diary, latest first', () => {
-        expect(formationOf([], 'home')).toBe('4-1-2-1-2');
+        expect(formationOf([], 'home')).toBe('4-3-3');
         const actions = [
             act({ type: 'tactics', team: 'home', player: 'coach', formation: '4-4-2', reason: 'start', minute: 0 }),
             act({ type: 'tactics', team: 'away', player: 'coach', formation: '3-5-2', reason: 'start', minute: 0 }),
@@ -54,8 +54,12 @@ describe('formations', () => {
         expect(buildCommentary(s.actions)[0].text).toBe('FLBK line up in a 4-3-3.');
     });
 
-    it('lets a coach pick a shape that exists', () => {
-        for (let i = 0; i < 20; i++) expect(FORMATION_NAMES).toContain(pickFormation(players, i % 2 ? 'home' : 'away'));
+    it('names positions with their flank', () => {
+        const labels = (f: (typeof FORMATION_NAMES)[number]) => FORMATIONS[f].map((_, i) => positionLabel(f, i));
+        expect(labels('4-3-3')).toEqual(['GK', 'RB', 'RCB', 'LCB', 'LB', 'DM', 'RCM', 'LCM', 'RW', 'ST', 'LW']);
+        expect(labels('5-3-2')).toEqual(['GK', 'RWB', 'RCB', 'LCB', 'LWB', 'CB', 'RCM', 'LCM', 'ST', 'CM', 'ST']);
+        expect(positionOf('3-4-3', 4)).toBe('LB');
+        expect(positionOf('4-4-2', 7)).toBe('LW');
     });
 
     it('changes shape when chasing the game late on, never early', () => {
@@ -64,7 +68,7 @@ describe('formations', () => {
         expect(tacticalChange(players, [goal], 40, 'home', always)).toBeNull();
         const change = tacticalChange(players, [goal], 70, 'home', always)!;
         expect(change.type).toBe('tactics');
-        expect(['4-3-3', '3-4-3']).toContain(change.formation);
+        expect(change.formation).toBe('3-4-3');
         expect(change.reason).toBe('chasing');
         // Winning late: shut up shop
         const lead = tacticalChange(players, [goal], 80, 'away', always)!;
@@ -76,7 +80,7 @@ describe('formations', () => {
         const start = act({ type: 'tactics', team: 'away', player: 'coach', formation: '3-5-2', reason: 'start', minute: 0 });
         const goal = act({ type: 'goal', team: 'home', player: 'Home 9' });
         const rage = keeperRage(players, [start, goal], goal)!;
-        const slot = players.slice(26).indexOf(rage.target!);
+        const slot = players.slice(18).indexOf(rage.target!);
         expect(['CB', 'WB', 'DM']).toContain(roleOf('3-5-2', slot));
     });
 });

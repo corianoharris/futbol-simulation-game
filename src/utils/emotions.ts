@@ -1,7 +1,8 @@
 import { GameAction, OutburstKind } from '../types/game';
 import { Side, TEAMS, isGoal, otherSide, rosterFor, seeded, surname } from './gameUtils';
 import { XI_SIZE, buildLineup } from './lineup';
-import { ATTACKING, DEFENSIVE, FORMATIONS, formationOf, isDefender, roleOf } from './formations';
+import { coachOf } from './squads';
+import { DEFENSIVE, FORMATIONS, formationOf, isDefender, roleOf } from './formations';
 import type { FormationName } from '../types/game';
 
 /**
@@ -20,7 +21,7 @@ const settle = (v: number, rest: number, keep: number, dt: number) => rest + (v 
 export type Emotion = 'tired' | 'cocky' | 'aggressive' | 'jealous' | 'sad' | 'joker' | 'bully';
 
 export const EMOTION_ICON: Record<Emotion, string> = {
-    tired: '💤', cocky: '😏', aggressive: '😤', jealous: '😒', sad: '😢', joker: '😜', bully: '😠',
+    tired: '💤', cocky: '😏', aggressive: '😡', jealous: '😒', sad: '😢', joker: '😜', bully: '😈',
 };
 export const EMOTION_LABEL: Record<Emotion, string> = {
     tired: 'exhausted', cocky: 'cocky', aggressive: 'fuming', jealous: 'jealous', sad: 'down', joker: 'joking around', bully: 'bullying',
@@ -70,9 +71,9 @@ export type CoachPersonality = {
 export type CoachMood = { stress: number; confidence: number; frustration: number; happiness: number };
 export type CoachFeeling = { side: Side; personality: CoachPersonality; mood: CoachMood; sentOff: boolean };
 
-/** Seeded from the club and the squad, so each match's coaches can differ. */
-export const coachPersonalityFor = (players: string[], side: Side): CoachPersonality => {
-    const id = `coach:${TEAMS[side].code}:${rosterFor(players, side)[0] ?? ''}`;
+/** Seeded from the coach's name, so they're the same person whichever team they're given (or from the club, if not drawn yet). */
+export const coachPersonalityFor = (players: string[], side: Side, name?: string): CoachPersonality => {
+    const id = name ? `coach:${name}` : `coach:${TEAMS[side].code}:${rosterFor(players, side)[0] ?? ''}`;
     return {
         temper: seeded(id, 201), calm: seeded(id, 202), ego: seeded(id, 203),
         motivator: seeded(id, 204), tactician: seeded(id, 205), showman: seeded(id, 206),
@@ -129,7 +130,7 @@ export const buildMoods = (players: string[], actions: GameAction[], now: number
     }
     const coaches = {} as Record<Side, { p: CoachPersonality; m: CoachMood }>;
     for (const side of SIDES) {
-        const p = coachPersonalityFor(players, side);
+        const p = coachPersonalityFor(players, side, coachOf(actions, side));
         const r = coachRest(p);
         coaches[side] = { p, m: { stress: r.stress, confidence: 50, frustration: r.frustration, happiness: 50 } };
     }
@@ -220,6 +221,7 @@ export const buildMoods = (players: string[], actions: GameAction[], now: number
                 addCoach(side, { frustration: 4 });
                 break;
             case 'save': add(me, { confidence: 12 }); break;
+            case 'sweep': add(me, a.beaten ? { confidence: -10, frustration: 10 } : { confidence: 8 }); break;
             case 'possession_change': add(me, { confidence: 4 }); break;
             case 'offside': add(me, { frustration: 9 }); addCoach(side, { frustration: 4 }); break;
             case 'foul': add(me, { frustration: 10 }); break;
@@ -496,20 +498,6 @@ export const stanceSpeech = (stance: CoachStance, seed: string) => {
 // ── Formations ──
 
 /**
- * The coach's starting shape, from their personality: bold coaches go for a front three, cautious
- * ones for a back five or two banks of four, the rest anything balanced. Random within that, so each
- * match can differ.
- */
-export const pickFormation = (players: string[], side: Side, rand: Rand = Math.random): FormationName => {
-    const p = coachPersonalityFor(players, side);
-    const options: FormationName[] =
-        p.temper > 0.6 || p.showman > 0.65 ? ['4-3-3', '4-3-3', '3-4-3', '4-1-2-1-2']
-        : p.calm > 0.6 && p.temper < 0.5 ? ['4-4-2', '5-3-2', '4-4-2', '4-1-2-1-2']
-        : ['4-1-2-1-2', '4-4-2', '3-5-2', '4-3-3'];
-    return options[Math.floor(rand() * options.length)];
-};
-
-/**
  * A change of shape during the match: losing after the hour, a coach throws bodies forward (sooner
  * when stressed or tactically minded); winning late, a calm coach shuts up shop with a back five.
  * Each is a small chance per roll, so it happens once in a while, not on the minute.
@@ -522,8 +510,8 @@ export const tacticalChange = (players: string[], actions: GameAction[], minute:
     const coach = buildMoods(players, actions, minute).coaches[side];
     const { personality: p, mood: m } = coach;
     let target: FormationName | null = null, reason = '', chance = 0;
-    if (diff < 0 && !ATTACKING.includes(current)) {
-        target = rand() < 0.5 ? '3-4-3' : '4-3-3';
+    if (diff < 0 && current !== '3-4-3') {
+        target = current === '4-3-3' || rand() < 0.5 ? '3-4-3' : '4-3-3';
         reason = 'chasing';
         chance = 0.08 + (m.stress / 100) * 0.25 + p.tactician * 0.1;
     } else if (diff > 0 && minute >= 75 && !DEFENSIVE.includes(current)) {

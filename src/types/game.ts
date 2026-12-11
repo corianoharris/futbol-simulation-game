@@ -1,7 +1,7 @@
 export type GameActionType = 'goal' | 'yellow_card' | 'red_card' | 'penalty' |
     'corner' | 'foul' | 'substitution' | 'injury' | 'offside' | 'save' | 'possession_change' | 'shot_on_target' | 'shot_off_target' |
     'throw_in' | 'goal_kick' | 'free_kick' | 'keeper_release' | 'bench_card' | 'coach_clash' |
-    'altercation' | 'outburst' | 'tactics';
+    'altercation' | 'outburst' | 'tactics' | 'sweep';
 
 /** Team shapes. Each team starts in one (chosen by its coach) and may switch during the match. */
 export type FormationName = '4-1-2-1-2' | '4-3-3' | '4-4-2' | '3-5-2' | '5-3-2' | '3-4-3';
@@ -31,6 +31,19 @@ export type GameAction = {
     replacementPlayer?: string;
     /** Player who takes over in goal after this event (keeper injured or sent off). */
     newGoalkeeper?: string;
+    /** Sweep: the keeper rushed out of the box and the attacker (`opponent`) got there first. */
+    beaten?: boolean;
+    /** Booking: the keeper, for something done outside their own box, where they can't use their hands. */
+    outOfBox?: boolean;
+    /** Corner: the keeper has gone up for it. Goal or shot: it was the keeper's. */
+    keeperUp?: boolean;
+    /** Goal or shot: it was a header. */
+    header?: boolean;
+    /** Goal or shot straight from a set piece, and who delivered it if it was crossed in. */
+    from?: 'corner' | 'free_kick' | 'sweep';
+    assist?: string;
+    /** What follows straight after this stoppage (a header from a corner; the free kick, once a backup keeper is on). */
+    next?: GameAction;
     /** Goal sent to a VAR review; `restart` is the free kick given if it's ruled out. */
     varCheck?: { reason: 'offside' | 'handball' | 'foul'; overturned: boolean; restart?: GameAction };
     /** Goal ruled out by VAR. */
@@ -60,6 +73,8 @@ export type GameAction = {
     tone?: 'rant' | 'calm' | 'inspire';
     /** Tactics: the shape the team switches to (`reason` says why: 'start', 'chasing' or 'protecting'). */
     formation?: FormationName;
+    /** Tactics at the start: who coaches this team today. */
+    coach?: string;
 };
 
 export type BallStyle = 'classic' | 'floodlight' | 'arc' | 'comet';

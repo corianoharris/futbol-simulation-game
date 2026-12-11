@@ -4,8 +4,8 @@ import { buildCommentary } from '@/utils/gameUtils';
 import { GameAction } from '@/types/game';
 
 const players = [
-    ...Array.from({ length: 26 }, (_, i) => `Home ${i + 1}`),
-    ...Array.from({ length: 26 }, (_, i) => `Away ${i + 1}`),
+    ...Array.from({ length: 18 }, (_, i) => `Home ${i + 1}`),
+    ...Array.from({ length: 18 }, (_, i) => `Away ${i + 1}`),
 ];
 let n = 0;
 const act = (a: Partial<GameAction> & Pick<GameAction, 'type' | 'team' | 'player'>): GameAction =>
@@ -80,7 +80,7 @@ describe('outbursts', () => {
         const ev = pickOutburst(players, actions, 36, 'home', rng(7));
         expect(ev).not.toBeNull();
         expect(ev!.type).toBe('outburst');
-        expect(ev!.player === 'coach' || players.slice(0, 26).includes(ev!.player)).toBe(true);
+        expect(ev!.player === 'coach' || players.slice(0, 18).includes(ev!.player)).toBe(true);
         expect(typeof speechFor(ev!)).toBe('string');
         const line = buildCommentary([...actions, ev!]).at(-1)!;
         expect(line.kind).toBe('mood');
@@ -102,7 +102,7 @@ describe('keeper rage', () => {
         expect(rage.player).toBe('Away 1');
         expect(rage.outburst).toBe('blame');
         expect(rage.targetTeam).toBe('away');
-        expect(players.slice(27, 32)).toContain(rage.target);
+        expect(players.slice(19, 24)).toContain(rage.target);
         expect(speechFor(rage)).not.toBe('');
         expect(buildMoods(players, [goal], 10).players[moodKey('away', 'Away 1')].mood.frustration).toBeGreaterThan(25);
     });

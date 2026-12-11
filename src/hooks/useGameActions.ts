@@ -7,10 +7,20 @@ const ALTERCATION_CHANCE = 0.35;
 const VAR_CHANCE = 0.3;
 const VAR_OVERTURN = 0.35;
 const newId = () => Math.random().toString(36).substr(2, 9);
-import { DISSENT_REASONS, RED_REASONS, YELLOW_REASONS, rosterFor } from '../utils/gameUtils';
+import { DISSENT_REASONS, OUT_OF_BOX_REASONS, RED_REASONS, YELLOW_REASONS, rosterFor } from '../utils/gameUtils';
 import { buildLineup } from '../utils/lineup';
 import { buildMoods, keeperRage, moodKey, pickOutburst, tacticalChange, weightedPick } from '../utils/emotions';
-import { formationOf, isForward, roleOf } from '../utils/formations';
+import { Position, formationOf, isForward, positionOf, roleOf } from '../utils/formations';
+import { GOOD_FIT, pickSub } from '../utils/squads';
+import { planSetPiece } from '../utils/setPieces';
+import { freeKickHasWall } from '../components/Pitch';
+
+/** Chance that a goal or shot in open play is a header. */
+const HEADER_CHANCE = 0.22;
+/** Keeper rushing out of the box: chance they're booked for it (and that it's a red), or beaten to the ball. */
+const RUSH_BOOKED = 0.14, RUSH_RED = 0.25, RUSH_BEATEN = 0.13;
+/** From this minute, a losing side may send its keeper up for a corner. */
+const KEEPER_UP_FROM = 85, KEEPER_UP_CHANCE = 0.6;
 
 export const useGameActions = (
     state: GameState,
@@ -23,7 +33,7 @@ export const useGameActions = (
         const actionTypes = [
             'goal', 'yellow_card', 'red_card', 'penalty', 'foul',
             'substitution', 'injury', 'offside', 'save', 'possession_change',
-            'shot_on_target', 'shot_off_target', 'throw_in', 'bench_card', 'coach_clash', 'outburst'
+            'shot_on_target', 'shot_off_target', 'throw_in', 'bench_card', 'coach_clash', 'outburst', 'sweep'
         ] as const;
 
         const team = Math.random() > state.possessionHome / 100 ? 'away' : 'home';
@@ -56,7 +66,7 @@ export const useGameActions = (
             5 * (0.7 + (1 - energy) * 1.2),                  // injury
             10, 12, 20, 12,
             10 * (1 + count('cocky') * 0.1),                 // shot off target
-            14, 2, 1, 22,                                    // throw-in, bench card, coach clash, outburst
+            14, 2, 1, 22, 7,                                 // throw-in, bench card, coach clash, outburst, keeper rushing out
         ];
         let random = Math.random() * weights.reduce((a, b) => a + b, 0);
         let typeIndex = 0;
@@ -69,7 +79,11 @@ export const useGameActions = (
             }
         }
 
-        const type = actionTypes[typeIndex];
+        const rolled = actionTypes[typeIndex];
+        // A keeper rushing out of the box is a regular player out there: most get to the ball, but a
+        // handball or a foul is a card like anyone else's
+        const rush = rolled !== 'sweep' ? null : Math.random() < RUSH_BOOKED ? (Math.random() < RUSH_RED ? 'red' : 'yellow') : 'sweep';
+        const type = rush === 'red' ? 'red_card' : rush === 'yellow' ? 'yellow_card' : rolled;
         const squad = rosterFor(state.players, team);
         const goalkeeper = lineup.goalkeeper || squad[0];
         const subsUsed = team === 'home' ? state.homeSubsUsed : state.awaySubsUsed;
@@ -165,13 +179,18 @@ export const useGameActions = (
             return;
         }
 
+        const shape = formationOf(state.actions, team);
+        const positionFor = (name: string): Position => (name === goalkeeper ? 'GK' : positionOf(shape, lineup.slot[name]));
+        // A coach only makes a change they can cover: someone on the bench has to suit the position
+        const replaceable = outfield.filter(p => pickSub(lineup.bench, positionFor(p), GOOD_FIT));
+        if (type === 'substitution' && replaceable.length === 0) return;
+
         // Keepers make saves, and can occasionally be injured or sent off
-        const keeperInvolved = type === 'save'
+        const keeperInvolved = type === 'save' || !!rush
             || ((type === 'injury' || type === 'red_card') && Math.random() < 0.1);
         // Offside: only someone playing up front gets caught beyond the defence (strikers, the #10, centre mids)
-        const shape = formationOf(state.actions, team);
         const forwards = pool.filter(p => isForward(roleOf(shape, lineup.slot[p])));
-        const from = type === 'offside' && forwards.length ? forwards : pool;
+        const from = type === 'substitution' ? replaceable : type === 'offside' && forwards.length ? forwards : pool;
         const player = keeperInvolved ? goalkeeper : (weightedPick(from, moodWeight) ?? pickFrom(from));
 
         const action: GameAction = {
@@ -182,13 +201,17 @@ export const useGameActions = (
             minute: state.gameTime
         };
 
+        if (type === 'goal' || type === 'shot_on_target' || type === 'shot_off_target') action.header = Math.random() < HEADER_CHANCE;
         // Where the ball goes after a shot: deflected or tipped behind for a corner, or kept in play
         if (type === 'shot_off_target') action.deflected = Math.random() < 0.3;
         if (type === 'shot_on_target' || type === 'save') action.parried = Math.random() < 0.4;
         // Bookings: usually a foul, sometimes dissent aimed at the referee or a linesman
         if (type === 'yellow_card' || type === 'red_card') {
             const colour = type === 'yellow_card' ? 'yellow' : 'red';
-            if (Math.random() < 0.3) {
+            if (rush) {
+                action.outOfBox = true;
+                action.reason = pickFrom(OUT_OF_BOX_REASONS[colour]);
+            } else if (Math.random() < 0.3) {
                 const at = Math.random() < 0.5 ? 'referee' : 'linesman';
                 action.dissentAt = at;
                 action.reason = pickFrom([...DISSENT_REASONS[colour][at]]);
@@ -202,6 +225,20 @@ export const useGameActions = (
             action.opponent = pickFrom(out.onPitch.filter(p => p !== out.goalkeeper));
         }
 
+        // Out of the box: an attacker is after the same ball, and if they win it the net is empty
+        if (type === 'sweep') {
+            const otherTeam = team === 'home' ? 'away' : 'home';
+            const out = buildLineup(state.players, state.actions, otherTeam);
+            const theirs = formationOf(state.actions, otherTeam);
+            const others = out.onPitch.filter(p => p !== out.goalkeeper);
+            const runners = others.filter(p => ['ST', 'RW', 'LW', 'AM'].includes(positionOf(theirs, out.slot[p])));
+            action.opponent = pickFrom(runners.length ? runners : others);
+            if (action.opponent && Math.random() < RUSH_BEATEN) {
+                action.beaten = true;
+                action.next = { id: newId(), type: 'goal', team: otherTeam, player: action.opponent, minute: state.gameTime, from: 'sweep' };
+            }
+        }
+
         const setKeeper = (newGK: string | undefined) => {
             if (!newGK) return;
             action.newGoalkeeper = newGK;
@@ -209,34 +246,53 @@ export const useGameActions = (
         };
 
         if (type === 'substitution') {
-            action.replacementPlayer = pickFrom(lineup.bench);
+            action.replacementPlayer = pickSub(lineup.bench, positionFor(player), GOOD_FIT);
             dispatch({ type: 'UPDATE_SUBS_USED', payload: { team } });
         }
 
         // Yellow card: track per player per team; 2nd yellow = sending off
+        let sentOff = type === 'red_card';
         if (type === 'yellow_card') {
             const cardKey = `${team}:${player}`;
             const prev = state.playerYellowCards[cardKey] || 0;
             dispatch({ type: 'UPDATE_YELLOW_CARDS', payload: { key: cardKey, count: prev + 1 } });
-            if (prev >= 1) {
-                dispatch({ type: 'UPDATE_PLAYER_COUNT', payload: { team } });
+            if (prev >= 1) sentOff = true;
+        }
+
+        let keeperSub: GameAction | null = null;
+        if (sentOff) {
+            dispatch({ type: 'UPDATE_PLAYER_COUNT', payload: { team } });
+            if (player === goalkeeper) {
+                // Keeper sent off: an attacker is taken off so the backup keeper can come on before the
+                // free kick. Only without one (or no changes left) does an outfielder go in goal.
+                const backup = canSub ? pickSub(lineup.bench, 'GK', 1) : undefined;
+                const attackers = outfield.filter(p => ['ST', 'RW', 'LW', 'AM'].includes(positionFor(p)));
+                const sacrificed = pickFrom(attackers.length ? attackers : outfield);
+                if (backup && sacrificed) {
+                    keeperSub = {
+                        id: newId(), type: 'substitution', team, player: sacrificed, minute: state.gameTime,
+                        replacementPlayer: backup, newGoalkeeper: backup,
+                    };
+                    dispatch({ type: 'UPDATE_SUBS_USED', payload: { team } });
+                    dispatch({ type: 'SET_GOALKEEPER', payload: { team, player: backup } });
+                } else setKeeper(pickFrom(outfield));
             }
         }
 
-        if (type === 'red_card') {
-            dispatch({ type: 'UPDATE_PLAYER_COUNT', payload: { team } });
-            // Keeper sent off: an outfield player goes in goal, no sub used
-            if (player === goalkeeper) setKeeper(pickFrom(outfield));
-        }
-
         if (type === 'injury') {
-            if (canSub) {
-                // Sub available: someone comes off the bench, count unchanged
-                action.replacementPlayer = pickFrom(lineup.bench);
+            // The closest fit on the bench comes on. A keeper is replaced by the backup keeper; if they've
+            // already been used, an outfielder goes in goal and a sub takes that player's place.
+            const position = positionFor(player);
+            const direct = canSub ? pickSub(lineup.bench, position) : undefined;
+            const stopgap = canSub && !direct && position === 'GK' ? pickFrom(outfield) : undefined;
+            const sub = direct ?? (stopgap ? pickSub(lineup.bench, positionFor(stopgap)) : undefined);
+            if (sub) {
+                // Count unchanged
+                action.replacementPlayer = sub;
                 dispatch({ type: 'UPDATE_SUBS_USED', payload: { team } });
-                if (player === goalkeeper) setKeeper(action.replacementPlayer);
+                if (player === goalkeeper) setKeeper(direct ?? stopgap);
             } else {
-                // No subs left: the team plays on a player short
+                // Nobody who can come on: the team plays on a player short
                 dispatch({ type: 'UPDATE_PLAYER_COUNT', payload: { team } });
                 if (player === goalkeeper) setKeeper(pickFrom(outfield));
             }
@@ -301,33 +357,48 @@ export const useGameActions = (
             dispatch({ type: 'HOLD_PLAY' });
             return;
         }
+        // Keeper out of the box: play pauses on the dash, then carries on, or the ball rolls into the empty net
+        if (type === 'sweep') {
+            dispatch({ type: 'HOLD_PLAY', payload: action.next });
+            return;
+        }
         // Fouls, offsides and bookings stop play: the other side takes a free kick from that spot
+        // (close enough to goal, it can be headed in or go straight in: see planSetPiece)
+        const freeKickAfter = (events: GameAction[]): GameAction | null => {
+            const other = team === 'home' ? 'away' : 'home';
+            const soFar = [...state.actions, ...events];
+            const L = buildLineup(state.players, soFar, other);
+            const taker = pickFrom(L.onPitch.filter(p => p !== L.goalkeeper));
+            if (!taker) return null;
+            const kick: GameAction = {
+                id: newId(), type: 'free_kick', team: other, player: taker, minute: state.gameTime, restartOf: action.id,
+            };
+            return planSetPiece(kick, state.players, soFar, freeKickHasWall(kick, soFar, state.homeRightFirst));
+        };
         let freeKick: GameAction | null = null;
         const card = type === 'yellow_card' || type === 'red_card';
         if (type === 'foul' || type === 'offside' || card) {
-            const other = team === 'home' ? 'away' : 'home';
-            const otherLineup = buildLineup(state.players, state.actions, other);
-            const taker = pickFrom(otherLineup.onPitch.filter(p => p !== otherLineup.goalkeeper));
-            if (taker) freeKick = {
-                id: newId(), type: 'free_kick', team: other, player: taker,
-                minute: state.gameTime, restartOf: action.id,
-            };
+            freeKick = freeKickAfter(keeperSub ? [action, keeperSub] : [action]);
         }
         if (type !== 'foul' && !card) setTimeout(() => dispatch({ type: 'SET_RECENT_ACTION', payload: null }), 3000);
 
         // Bookings: play stays stopped while the referee shows the card, then the free kick
         if (card) {
-            dispatch({ type: 'HOLD_PLAY', payload: freeKick });
+            dispatch({ type: 'HOLD_PLAY', payload: keeperSub ? { ...keeperSub, next: freeKick ?? undefined } : freeKick });
             return;
         }
 
         // Corner to the attacking side, taken by one of their outfield players
         const cornerFor = (side: 'home' | 'away') => {
+            // Losing with time running out: the keeper goes up as well
+            const behind = side === 'home' ? state.awayScore - state.homeScore : state.homeScore - state.awayScore;
+            const chasing = behind > 0 && state.gameTime >= KEEPER_UP_FROM;
             const L = buildLineup(state.players, state.actions, side);
             const taker = pickFrom(L.onPitch.filter(p => p !== L.goalkeeper));
-            if (taker) dispatch({ type: 'STOP_PLAY', payload: {
+            if (taker) dispatch({ type: 'STOP_PLAY', payload: planSetPiece({
                 id: newId(), type: 'corner', team: side, player: taker, minute: state.gameTime,
-            } satisfies GameAction });
+                ...(chasing && Math.random() < KEEPER_UP_CHANCE ? { keeperUp: true } : {}),
+            }, state.players, state.actions, true) });
         };
 
         // Keeper catches it: holds on a couple of seconds, then rolls it out or punts it
@@ -397,7 +468,8 @@ export const useGameActions = (
                 dispatch({ type: 'ADD_ACTION', payload: clash });
                 dispatch({ type: 'SET_RECENT_ACTION', payload: clash });
                 // Play stays stopped while the referee sorts it out; the free kick follows
-                dispatch({ type: 'HOLD_PLAY', payload: freeKick });
+                // (worked out again, in case someone involved has just been sent off)
+                dispatch({ type: 'HOLD_PLAY', payload: freeKickAfter([action, clash]) });
                 return;
             }
         }

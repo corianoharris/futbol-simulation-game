@@ -1,8 +1,10 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { BallStyle, FormationName, GameAction, GameState } from '../types/game';
-import { DEFAULT_FORMATION, KICKOFF_ORDER, Role, WALL_ORDER, formationOf, isDefender, isWideBack, roleOf, spotOf } from '../utils/formations';
-import { Side, TEAMS, getMatchStatus, isGoal, otherSide, seeded, surname, tossLine } from '../utils/gameUtils';
+import { DEFAULT_FORMATION, KICKOFF_ORDER, Role, WALL_ORDER, formationOf, isDefender, isWideBack, positionLabel, roleOf, spotOf } from '../utils/formations';
+import { Side, TEAMS, getMatchStatus, isGoal, otherSide, rosterFor, seeded, surname, tossLine } from '../utils/gameUtils';
 import { Lineup, buildLineup } from '../utils/lineup';
+import { coachOf, profileOf } from '../utils/squads';
+import { shortNames, visibleNames } from '../utils/labels';
 import RecentAction from './RecentAction';
 import {
     COACH_STANCE_ICON, COACH_STANCE_LABEL, CoachStance, EMOTION_ICON, EMOTION_LABEL, buildMoods, coachStance, fullTimeScene, moodKey, speechFor, stanceSpeech,
@@ -31,8 +33,60 @@ export const freeKickHasWall = (fk: GameAction, actions: GameAction[], hr: boole
     const spot = setPieceSpot(fk, hr, id => byId.get(id));
     return !!spot && depthFor(attacksRight(fk.team, isFlipped(fk.minute, hr)), spot[0]) >= WALL_DEPTH;
 };
+/** Whether a spot is inside a side's own penalty area (the only place its keeper can use their hands). */
+const inOwnBox = (right: boolean, x: number, y: number) => depthFor(right, x) < 0.125 && y > 130 && y < 390;
+/** Ten yards: how far the wall stands from the ball. */
+const WALL_DIST = 90;
+/** Gap between neighbours in the wall. */
+const WALL_GAP = 21;
+/** Direction from a free kick to the middle of the goal, and how many line up in the wall (five right on the edge of the box). */
+const wallFrom = (right: boolean, [sx, sy]: [number, number]) => {
+    const dx = (right ? 1025 : 25) - sx, dy = 260 - sy, dist = Math.hypot(dx, dy) || 1;
+    return { ux: dx / dist, uy: dy / dist, size: depthFor(right, sx) >= 0.78 ? 5 : 4 };
+};
+
+/**
+ * Vanishing spray at a free kick with a wall, in ms from the whistle: the referee walks to the ball and
+ * marks an arc in front of it, walks the ten yards, sprays the line at the wall's feet, then steps clear.
+ * Fits inside the free-kick stoppage (WALL_FK_MS in SoccerScoreboard).
+ */
+const SPRAY_MS = { arc: 1100, walk: 1700, line: 2800, clear: 3800 };
+/** How far from the ball the sprayed line is: just in front of the wall's toes. */
+const SPRAY_LINE_DIST = WALL_DIST - 18;
+/** Match minutes the foam is kept for after the kick: long enough for its fade (see .foam in globals.css). */
+const FOAM_MINUTES = 6;
+/** Which end of the line the referee finishes at: the infield end, so they step clear of the wall into space. */
+const sprayEnd = (ux: number, sy: number) => ((ux > 0) === (sy < 260) ? 1 : -1);
+
+/** Blobs of foam for a free kick: the arc round the ball, then the line. `at` is when each lands, in ms from the whistle. */
+export const foamPuffs = (id: string, right: boolean, spot: [number, number]) => {
+    const [sx, sy] = spot;
+    const { ux, uy, size } = wallFrom(right, spot);
+    const puffs: { x: number; y: number; r: number; at: number }[] = [];
+    const add = (x: number, y: number, at: number) => {
+        const n = puffs.length;
+        puffs.push({
+            x: x + (seeded(id, 100 + n) - 0.5) * 0.8, y: y + (seeded(id, 200 + n) - 0.5) * 0.8,
+            r: 1.1 + seeded(id, 300 + n) * 0.7, at: Math.round(at),
+        });
+    };
+    const ARC = 25, facing = Math.atan2(uy, ux);
+    for (let i = 0; i < ARC; i++) {
+        const t = i / (ARC - 1), a = facing + (t - 0.5) * Math.PI * 0.85;
+        add(sx + Math.cos(a) * 19, sy + Math.sin(a) * 19, SPRAY_MS.arc + t * 500);
+    }
+    const half = ((size - 1) / 2) * WALL_GAP + 13, end = sprayEnd(ux, sy);
+    const n = Math.round((half * 2) / 2);
+    for (let i = 0; i <= n; i++) {
+        const t = i / n, k = (t * 2 - 1) * half * end;
+        add(sx + ux * SPRAY_LINE_DIST - uy * k, sy + uy * SPRAY_LINE_DIST + ux * k, SPRAY_MS.line + t * (SPRAY_MS.clear - SPRAY_MS.line));
+    }
+    return puffs;
+};
 /** Offside: how far beyond the line the flagged attacker is caught (clear daylight, not a toe). */
 const OFFSIDE_GAP = 44;
+/** Coaches stay in the top half of their technical area (it runs from y 521 to 579), nearest the pitch. */
+const COACH_Y = 532;
 /** Centre of each coach's technical area, between the bench and halfway. */
 const AREA_X: Record<Side, number> = { home: BENCH_X.home + 118, away: BENCH_X.away - 118 };
 
@@ -88,6 +142,11 @@ function ballFor(a: GameAction, hr: boolean, find?: Find): [number, number] {
     const r = seeded(a.id), r2 = seeded(a.id, 7);
     const R = attacksRight(a.team, isFlipped(a.minute, hr));
     const y = 70 + r2 * 380;
+    // Hit straight at goal: the kick itself flies to where the shot ends up
+    if (a.type !== 'sweep' && a.next?.from && !a.next.header) return ballFor(a.next, hr);
+    // Header or shot from a set piece: into the keeper's arms, or over the byline
+    if (a.from && a.type === 'shot_on_target') return [attackX(R, 0.968), 234 + r * 52];
+    if (a.from && a.type === 'shot_off_target') return [R ? 1040 : 10, r < 0.5 ? 192 + r * 24 : 316 + r * 12];
     switch (a.type) {
         case 'goal':
             return [R ? 1032 : 18, 240 + r * 40];
@@ -117,10 +176,14 @@ function ballFor(a: GameAction, hr: boolean, find?: Find): [number, number] {
             if (depthFor(R, sx) >= 0.6) return [attackX(R, 0.86 + seeded(a.id, 3) * 0.08), 190 + seeded(a.id, 4) * 140];
             return [clamp(sx + (R ? 1 : -1) * (150 + r * 120), 60, 990), clamp(sy + (r2 - 0.5) * 200, 60, 460)];
         }
+        case 'sweep': // the keeper meets it outside the box
+            return [attackX(R, 0.18 + r * 0.08), 150 + r2 * 220];
         case 'offside':
             return [attackX(R, 0.72 + r * 0.1), y];
         case 'yellow_card':
         case 'red_card':
+            // Keeper, caught outside the box
+            if (a.outOfBox) return [attackX(R, 0.17 + r * 0.06), 160 + r2 * 200];
             // Dissent at a linesman: out on his touchline (near side covers the left half, far side the right)
             if (a.dissentAt === 'linesman') {
                 const lx = attackX(R, 0.25 + r * 0.5);
@@ -149,6 +212,12 @@ type PlayerDot = {
     /** Handshake procession: where this player starts walking from (the end spot is x/y), and place in the file. */ proc?: { sx: number; sy: number; k: number }; card: 'yellow' | 'red' | null; note: string;
     /** Full time: winners celebrate, losers look beaten. `order` staggers the hops. */
     mood?: 'celebrate' | 'beaten' | 'leave' | 'mingle'; order?: number;
+    /** Position: the job they're doing in the current shape, or their natural one on the bench. */
+    pos?: string;
+    /** In the team on the pitch (not on the bench): shows a name on wide screens, the position on small ones. */
+    playing?: boolean;
+    /** Jumping for a header: as a cross comes in, or right now. */
+    heading?: 'cross' | 'now';
     /** Free kick: lined up in the wall, then jumping as it's taken. */
     wall?: 'set' | 'jump';
 };
@@ -158,7 +227,12 @@ export type Finish = 'home' | 'away' | 'draw';
 type Pre = 'tunnel' | 'walkout' | 'lineup' | 'toss' | 'choice' | 'regroup' | 'stepforward' | 'handshake' | 'settle';
 
 /** A restart being set up (taken = false) or just taken (taken = true). */
-type SetPiece = { type: GameAction['type']; side: Side; taker: string; spot: [number, number]; taken: boolean };
+type SetPiece = { type: GameAction['type']; side: Side; taker: string; spot: [number, number]; taken: boolean;
+    /** Corner: the attacking keeper is up for it. */
+    keeperUp?: boolean;
+    /** It leads to a header or shot: who heads it and where, whether that's happened yet, and whether the keeper gets it. */
+    chance?: { header?: { name: string; at: [number, number] }; done: boolean; saved: boolean };
+};
 
 /**
  * Full time, draw: everyone mingles in small groups spaced around the centre circle, leaving the
@@ -187,7 +261,7 @@ const drawSpot = (seed: string, k: number): [number, number] => {
  */
 const layoutPlayers = (
     lineups: Record<Side, Lineup>, ball: [number, number], rest: boolean, seedId: string,
-    actor?: { side: Side; name: string; partner?: { side: Side; name: string } }, kicker?: Side,
+    actor?: { side: Side; name: string; header?: boolean; partner?: { side: Side; name: string }; rival?: string; beaten?: boolean }, kicker?: Side,
     finish?: Finish, flipped = false, setPiece?: SetPiece,
     sub?: { side: Side; off: string; on: string },
     celebrate?: { side: Side; scorer: string; corner: [number, number] },
@@ -220,7 +294,9 @@ const layoutPlayers = (
         L.onPitch.forEach((name, i) => {
             const keeper = name === L.goalkeeper;
             const role = roleFor(name);
-            const [d, l] = spotOf(F, keeper ? 0 : (L.slot[name] ?? 6));
+            const [d, lane] = spotOf(F, keeper ? 0 : (L.slot[name] ?? 6));
+            // A team's right is the bottom of the screen when attacking right, the top when attacking left
+            const l = R ? 1 - lane : lane;
             // At rest (kick-off, breaks) everyone stays in their own half
             let dd = rest ? Math.min(d * 0.75, 0.46) : d + (bd - 0.5) * (keeper ? 0.06 : 0.42);
             let ll = rest ? l : l + (yn - 0.5) * (keeper ? 0.15 : 0.3);
@@ -242,6 +318,8 @@ const layoutPlayers = (
                     dd += push * 0.12;
                 }
             }
+            // Keepers come out of their box when play is up the other end, some further than others
+            if (!rest && keeper) dd += clamp((bd - 0.52) / 0.33, 0, 1) * (0.06 + seeded(name, 31) * 0.14);
             dd = clamp(dd, .02, .97);
             ll = clamp(ll, .04, .96);
             // Before kick-off the kicking side's striker stands on the ball
@@ -274,6 +352,7 @@ const layoutPlayers = (
                     // Taker at the flag; attackers (defenders stay out) and defenders crowd the box
                     if (isTaker) { x = sx + (SR ? 9 : -9); y = sy + (sy < 260 ? -9 : 9); }
                     else if (keeper && !attacking) { x = SR ? 1014 : 36; y = 255; }
+                    else if (keeper && setPiece.keeperUp) { x = attackX(SR, 0.86 + r1 * 0.05); y = 200 + r2 * 120; }
                     else if (!keeper && (!attacking || !isDefender(role))) {
                         x = attackX(SR, 0.83 + r1 * 0.12);
                         y = 150 + 220 * r2;
@@ -283,18 +362,16 @@ const layoutPlayers = (
                     if (isTaker) { x = sx; y = sy < 260 ? sy - 13 : sy + 13; }
                 } else if (setPiece.type === 'free_kick' && (!setPiece.taken || depthFor(SR, sx) >= WALL_DEPTH)) {
                     // Within range the shape holds as the kick is taken: the wall jumps, the box waits for it
-                    const toGoal: [number, number] = [SR ? 1025 : 25, 260];
-                    const dist = Math.hypot(toGoal[0] - sx, toGoal[1] - sy) || 1;
-                    const ux = (toGoal[0] - sx) / dist, uy = (toGoal[1] - sy) / dist;
+                    const { ux, uy, size } = wallFrom(SR, setPiece.spot);
                     const inRange = depthFor(SR, sx) >= WALL_DEPTH;
                     // Four in the wall (midfielders first, then forwards); five right on the edge of the box
-                    const wallSize = Math.min(depthFor(SR, sx) >= 0.78 ? 5 : 4, wallers.length);
+                    const wallSize = Math.min(size, wallers.length);
                     const wallAt = !attacking && !keeper ? wallers.indexOf(name) : -1;
                     if (isTaker) { x = sx - ux * 20; y = sy - uy * 20 + 4; }
                     else if (inRange && wallAt >= 0 && wallAt < wallSize) {
                         // Wall ten yards off the ball, shoulder to shoulder, square across the line to goal
                         const k = wallAt - (wallSize - 1) / 2;
-                        x = sx + ux * 90 - uy * k * 21; y = sy + uy * 90 + ux * k * 21;
+                        x = sx + ux * WALL_DIST - uy * k * WALL_GAP; y = sy + uy * WALL_DIST + ux * k * WALL_GAP;
                         wall = true;
                     } else if (inRange && keeper && !attacking) { x = SR ? 1015 : 35; y = clamp(sy, 220, 300); }
                     else if (inRange && !keeper && (!attacking || !isDefender(role))) {
@@ -309,6 +386,27 @@ const layoutPlayers = (
                     if (isTaker) { x = sx + (SR ? -16 : 16) * (setPiece.type === 'keeper_release' ? 0.4 : 1); y = sy + 4; }
                     else if (!attacking && !keeper) x = SR ? Math.max(x, 180) : Math.min(x, 870);
                 }
+            }
+            // A chance from the set piece: one player attacks the cross, and the keeper gathers a save
+            let heading: PlayerDot['heading'];
+            let headsIt = false;
+            const chance = setPiece?.chance;
+            if (setPiece && chance) {
+                const dir = attacksRight(setPiece.side, flipped) ? 1 : -1;
+                if (chance.header && side === setPiece.side && name === chance.header.name) {
+                    const [hx, hy] = chance.header.at;
+                    x = hx - dir * (setPiece.taken ? 13 : 58); y = hy + (setPiece.taken ? 4 : hy < 260 ? 26 : -26);
+                    if (setPiece.taken && !chance.done) { heading = 'cross'; headsIt = true; }
+                }
+                // Ball on its way to the keeper: a direct shot as it's struck, a header once it's made
+                if (chance.saved && keeper && side !== setPiece.side && setPiece.taken && (chance.done || !chance.header)) { x = bx + dir * 8; y = by; }
+            }
+            if (!setPiece && isActor && actor?.header) heading = 'now';
+            // Keeper rushing out: the attacker arrives from the other side; if they win it, the keeper is left behind
+            if (!setPiece && actor?.rival) {
+                const dir = attacksRight(actor.side, flipped) ? 1 : -1;
+                if (side !== actor.side && name === actor.rival) { x = bx + dir * (actor.beaten ? 14 : 30); y = by + (actor.beaten ? 4 : -10); }
+                if (isActor && actor.beaten) { x = bx + dir * 34; y = by + 24; }
             }
             // Pre-match: wait in the tunnel, walk out and line up across the pitch (FLBK left, DOM right),
             // then each side's #6 meets the referee in the centre circle for the toss
@@ -373,8 +471,8 @@ const layoutPlayers = (
             }
             const yellow = (L.yellows[name] ?? 0) > 0;
             dots.push({
-                key: `${side}:${name}`, side, name, number: L.number[name] ?? 0, x, y, keeper, onBall: onBall && !pre, clash,
-                walk: walkSlow, proc,
+                key: `${side}:${name}`, side, name, number: L.number[name] ?? 0, x, y, keeper, onBall: (onBall || headsIt) && !pre, clash, heading,
+                walk: walkSlow, proc, playing: true, pos: keeper ? 'GK' : positionLabel(F, L.slot[name]),
                 off: false, card: yellow ? 'yellow' : null, note: yellow ? 'booked' : wall ? 'in the wall' : '', mood, order: i,
                 wall: wall ? (setPiece?.taken ? 'jump' : 'set') : undefined,
             });
@@ -411,7 +509,7 @@ const layoutPlayers = (
                 mood = 'celebrate';
             }
             dots.push({
-                key: `${side}:${name}`, side, name, number: L.number[name] ?? 0, x, y,
+                key: `${side}:${name}`, side, name, number: L.number[name] ?? 0, x, y, pos: profileOf(name)?.positions[0],
                 keeper: false, onBall: false, off: off && !mood,
                 card: red ? 'red' : (L.yellows[name] ?? 0) > 0 ? 'yellow' : null,
                 note: red ? 'sent off' : off ? 'substituted' : 'on the bench',
@@ -455,7 +553,8 @@ const layoutPlayers = (
     // Between events nobody is named, so the nearest outfield player goes to the ball.
     // Dribbling (carry = direction of travel): the side heading that way has it, the carrier runs
     // just behind the ball, and the nearest opponent comes across to press.
-    if (!rest && !dots.some(d => d.onBall)) {
+    // (not after a shot from a set piece: that ball is in the keeper's arms, the net or the stands)
+    if (!rest && !setPiece?.chance && !dots.some(d => d.onBall)) {
         const carrySide = carry ? (SIDES.find(sd => attacksRight(sd, flipped) === carry[0] > 0) ?? null) : null;
         const nearestTo = (ok: (d: PlayerDot) => boolean) => {
             let nearest: PlayerDot | undefined;
@@ -623,6 +722,16 @@ const Pitch: React.FC<PitchProps> = ({ state }) => {
         const t = setTimeout(() => setPlacedId(pending.id), BALL_OUT_MS);
         return () => clearTimeout(t);
     }, [pending]);
+    // Free kick with a wall: the referee gets the vanishing spray out (see SPRAY_MS)
+    const sprayId = pending && freeKickHasWall(pending, state.actions, hr) ? pending.id : null;
+    const [sprayAt, setSprayAt] = useState<{ id: string; step: 'walk' | 'line' | 'clear' } | null>(null);
+    useEffect(() => {
+        if (!sprayId) return;
+        const timers = (['walk', 'line', 'clear'] as const).map(step =>
+            setTimeout(() => setSprayAt({ id: sprayId, step }), SPRAY_MS[step]));
+        return () => timers.forEach(clearTimeout);
+    }, [sprayId]);
+    const sprayStep = !sprayId ? null : sprayAt?.id === sprayId ? sprayAt.step : 'arc';
     const outSpot = pending && placedId !== pending.id ? outOfPlaySpot(pending, setPieceSpot(pending, hr, find)!, hr) : null;
     const pendingSub = stoppage?.replacementPlayer
         ? { side: stoppage.team, off: stoppage.player, on: stoppage.replacementPlayer } : undefined;
@@ -651,12 +760,35 @@ const Pitch: React.FC<PitchProps> = ({ state }) => {
     const celebrating = lastIsGoal && state.stoppageDone && !state.kickoffSetup;
     const goalRestart = lastIsGoal && !celebrating;
 
+    // The corner or free kick that the latest shot came from
+    const shotFrom = driftSteps === 0 && !lastIsGoal && !stoppage && last?.from
+        ? playActions.findLast(a => a.next?.id === last.id) ?? null : null;
     // A restart being set up, or just taken and not yet played on from
     const spAction = pending
-        ?? (driftSteps === 0 && !lastIsGoal && last && setPieceSpot(last, hr, find) && last.id === lastEvent?.id ? last : null);
+        ?? (driftSteps === 0 && !lastIsGoal && last && setPieceSpot(last, hr, find) && last.id === lastEvent?.id ? last : null)
+        // ...and while a header or shot from it plays out, everyone holds their place
+        ?? shotFrom;
+    const chance = spAction?.next?.from ? spAction.next : undefined;
     const setPiece: SetPiece | undefined = spAction
-        ? { type: spAction.type, side: spAction.team, taker: spAction.player, spot: setPieceSpot(spAction, hr, find)!, taken: !pending }
+        ? {
+            type: spAction.type, side: spAction.team, taker: spAction.player, spot: setPieceSpot(spAction, hr, find)!, taken: !pending, keeperUp: spAction.keeperUp,
+            chance: chance && {
+                header: chance.header ? { name: chance.player, at: ballFor(spAction, hr, find) } : undefined,
+                done: last?.id === chance.id, saved: chance.type === 'shot_on_target',
+            },
+        }
         : undefined;
+
+    // The foam starts to fade as soon as the kick is taken
+    const foam = useMemo(() => {
+        if (resting) return null;
+        const fk = sprayId ? pending : playActions.findLast(a => a.type === 'free_kick');
+        if (!fk || (fk.minute > 45) !== secondHalf || state.gameTime - fk.minute > FOAM_MINUTES
+            || !freeKickHasWall(fk, state.actions, hr)) return null;
+        const right = attacksRight(fk.team, isFlipped(fk.minute, hr));
+        return { id: fk.id, puffs: foamPuffs(fk.id, right, setPieceSpot(fk, hr, find)!) };
+    }, [resting, sprayId, pending, playActions, secondHalf, state.gameTime, state.actions, hr, find]);
+    const foamFading = !!foam && foam.id !== sprayId;
 
     // Full time: the referee has the match ball, tucked under the arm
     const ball: [number, number] =
@@ -694,7 +826,7 @@ const Pitch: React.FC<PitchProps> = ({ state }) => {
     const mdx = prevPt ? ball[0] - prevPt.x : 0, mdy = prevPt ? ball[1] - prevPt.y : 0;
     const moveLen = Math.hypot(mdx, mdy);
     const lofted = !!prevPt && !outSpot && (moveLen > 280
-        || (!!setPiece?.taken && (setPiece.type === 'corner' || setPiece.type === 'goal_kick')));
+        || (!!setPiece?.taken && !setPiece.chance?.done && (setPiece.type === 'corner' || setPiece.type === 'goal_kick' || !!setPiece.chance)));
     const carry: [number, number] | undefined = driftSteps > 0 && !lofted && moveLen > 8 && !stoppage
         ? [mdx / moveLen, mdy / moveLen] : undefined;
     const moveKey = `${trail[trail.length - 1]?.id ?? 'start'}-${ball[0]}-${ball[1]}`;
@@ -702,7 +834,8 @@ const Pitch: React.FC<PitchProps> = ({ state }) => {
     // The player named in the latest event is on the ball until play moves on
     const actor = !setPiece && driftSteps === 0 && lastEvent && last && last.id === lastEvent.id
         ? {
-            side: last.team, name: last.player,
+            side: last.team, name: last.player, header: last.header,
+            ...(last.type === 'sweep' ? { rival: last.opponent, beaten: last.beaten } : {}),
             // In an altercation both players meet at the spot
             partner: last.type === 'altercation' && last.opponent ? { side: otherSide(last.team), name: last.opponent } : undefined,
         } : undefined;
@@ -764,7 +897,7 @@ const Pitch: React.FC<PitchProps> = ({ state }) => {
             away: buildLineup(state.players, state.actions, 'away'),
         };
         // At full time the layout seed comes from the match's last event, so each final whistle looks different
-        const layoutSeed = finish ? `ft-${state.actions[state.actions.length - 1]?.id ?? ''}` : `${anchor}-${driftSteps}`;
+        const layoutSeed = finish ? `ft-${state.actions[state.actions.length - 1]?.id ?? ''}` : `${shotFrom?.id ?? anchor}-${driftSteps}`;
         const placed = layoutPlayers(lineups, ball, !setPiece && (resting || atKickoff), layoutSeed, actor, kicker, finish, flipped, setPiece, pendingSub, celebration, carry, pre, benchUp, walkSlow, inDressingRoom, offside, formations);
         if (ftScene) {
             const byKey = new Map(placed.map(d => [d.key, d]));
@@ -787,7 +920,7 @@ const Pitch: React.FC<PitchProps> = ({ state }) => {
         return placed;
         // ball and actor are derived from the listed values
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [state.players, state.actions, ball[0], ball[1], resting, atKickoff, anchor, driftSteps, kicker, finish, flipped, setPiece?.type, setPiece?.side, setPiece?.taker, setPiece?.taken, pendingSub?.off, celebrating, carry?.[0], carry?.[1], pre, benchUp, walkSlow, inDressingRoom, offside?.line, offside?.player, formations, ftScene]);
+    }, [state.players, state.actions, ball[0], ball[1], resting, atKickoff, anchor, driftSteps, kicker, finish, flipped, setPiece?.type, setPiece?.side, setPiece?.taker, setPiece?.taken, setPiece?.chance?.done, chance?.id, shotFrom?.id, pendingSub?.off, celebrating, carry?.[0], carry?.[1], pre, benchUp, walkSlow, inDressingRoom, offside?.line, offside?.player, formations, ftScene]);
 
     // Referee: trails play from a few yards off the ball, comes in to show cards,
     // stands by the box for penalties, and waits by the centre circle at kick-off and the breaks
@@ -807,6 +940,17 @@ const Pitch: React.FC<PitchProps> = ({ state }) => {
         if (setPiece?.type === 'penalty') {
             const R = attacksRight(setPiece.side, flipped);
             return { x: penaltySpot(R)[0] + (R ? -70 : 70), y: 350, card: null };
+        }
+        if (sprayStep && setPiece) {
+            const [sx, sy] = setPiece.spot;
+            const { ux, uy, size } = wallFrom(attacksRight(setPiece.side, flipped), setPiece.spot);
+            const end = sprayEnd(ux, sy), half = ((size - 1) / 2) * WALL_GAP + 13;
+            // `out` yards toward goal from the ball, `across` along the wall
+            const at = (out: number, across: number) => ({ x: sx + ux * out - uy * across * end, y: sy + uy * out + ux * across * end, card: null });
+            if (sprayStep === 'arc') return at(36, 0);
+            if (sprayStep === 'walk') return at(SPRAY_LINE_DIST - 15, -half);
+            if (sprayStep === 'line') return at(SPRAY_LINE_DIST - 15, half);
+            return at(40, half + 45); // whistle in hand, out of the way of the kick
         }
         if (justHappened?.type === 'coach_clash') {
             const cs = justHappened.cards ?? [];
@@ -833,7 +977,7 @@ const Pitch: React.FC<PitchProps> = ({ state }) => {
         };
         // ball is derived from the listed values
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [status, pre, inDressingRoom, resting, atKickoff, celebrating, varPhase, setPiece?.type, setPiece?.side, flipped, driftSteps, lastEvent?.id, last?.id, ball[0], ball[1], anchor, state.playerYellowCards]);
+    }, [status, pre, inDressingRoom, resting, atKickoff, celebrating, varPhase, sprayStep, setPiece?.type, setPiece?.side, flipped, driftSteps, lastEvent?.id, last?.id, ball[0], ball[1], anchor, state.playerYellowCards]);
 
     // Linesmen: one on each touchline, each running the line for one half and keeping up with play.
     // The one nearest an offside raises the flag.
@@ -848,6 +992,14 @@ const Pitch: React.FC<PitchProps> = ({ state }) => {
 
     // Moods: replayed from the events, like the lineups. Shown while the match is on.
     const showMoods = !pre && !finish && (status === 'live' || status === 'paused');
+    // Names under the players, left off where they'd overlap
+    const names = useMemo(() => {
+        const short = { home: shortNames(rosterFor(state.players, 'home')), away: shortNames(rosterFor(state.players, 'away')) };
+        const label = (d: PlayerDot) => short[d.side][d.name] ?? surname(d.name);
+        const playing = dots.filter(d => d.playing);
+        const visible = visibleNames(playing.map(d => ({ key: d.key, x: d.x, y: d.y, label: label(d), onBall: d.onBall })));
+        return new Map(playing.filter(d => visible.has(d.key)).map(d => [d.key, label(d)]));
+    }, [dots, state.players]);
     // What just happened (outbursts included), while play hasn't moved on from it
     const latest = state.actions[state.actions.length - 1];
     // (a coach's own outburst first, then the play event, then a player's outburst)
@@ -900,8 +1052,8 @@ const Pitch: React.FC<PitchProps> = ({ state }) => {
         if (finish) return { side, x: 525 + (side === 'home' ? -30 : 30), y: 640, cheer: false, leave: true };
         if (inDressingRoom) return { side, x: 525 + (side === 'home' ? -40 : 40), y: 640, cheer: false, leave: false };
         const cx = AREA_X[side], dir = side === 'home' ? 1 : -1;
-        if (benchUp) return { side, x: cx, y: 524, cheer: false, leave: false, stance: 'stand' };
-        if (!showMoods) return { side, x: cx, y: 548, cheer: goalFor === side, leave: false, stance: 'stand' };
+        if (benchUp) return { side, x: cx, y: COACH_Y, cheer: false, leave: false, stance: 'stand' };
+        if (!showMoods) return { side, x: cx, y: COACH_Y, cheer: goalFor === side, leave: false, stance: 'stand' };
         const feeling = moods.coaches[side];
         const stance = coachStance(feeling, fresh);
         const jitter = (seeded(anchor, side === 'home' ? 21 : 22) - 0.5) * 30;
@@ -910,15 +1062,14 @@ const Pitch: React.FC<PitchProps> = ({ state }) => {
             ? stanceSpeech(stance, `${fresh.id}-${side}`) : null;
         const at = (x: number, y: number, cheer = false): CoachDot => ({ side, x, y, cheer, leave: false, stance, say });
         switch (stance) {
-            case 'sit': return at(cx - dir * 22, 566);                                    // on the bench seat
-            case 'pace': return at(cx, 546);                                              // walks the box (CSS)
-            case 'shout': return at(clamp(ball[0], cx - 40, cx + 40), 527);               // at the touchline edge, toward play
-            case 'argue': return at(cx + dir * 42, 527);                                  // at the fourth official's end
-            case 'dejected': return at(cx + jitter * 0.5, 562);
+            case 'sit': return at(cx - dir * 30, COACH_Y + 2);                            // settled, at the bench end
+            case 'pace': return at(cx, COACH_Y);                                          // walks the box (CSS)
+            case 'shout': return at(clamp(ball[0], cx - 36, cx + 36), COACH_Y - 2);               // at the touchline edge, toward play
+            case 'argue': return at(cx + dir * 36, COACH_Y - 2);                                  // at the fourth official's end
+            case 'dejected': return at(cx + jitter * 0.5, COACH_Y + 2);
             case 'celebrate':
-                // Showmen sprint down the touchline; everyone else jumps on the spot
-                return feeling.personality.showman > 0.6 ? at(cx - dir * 150, 510, true) : at(cx, 540, true);
-            default: return at(cx + jitter, 548);
+                return at(cx, COACH_Y, true);
+            default: return at(cx + jitter, COACH_Y);
         }
     });
 
@@ -1072,8 +1223,8 @@ const Pitch: React.FC<PitchProps> = ({ state }) => {
 
                 {/* Bench strip with possession in the middle */}
                 <rect x="0" y={PITCH_H} width={W} height={H - PITCH_H} fill="rgba(0,0,0,.25)" />
-                <text className="bench-label" x={BENCH_X.home} y="536" textAnchor="middle">FLBK bench · {subsLeft(state.homeSubsUsed)}</text>
-                <text className="bench-label" x={BENCH_X.away} y="536" textAnchor="middle">DOM bench · {subsLeft(state.awaySubsUsed)}</text>
+                <text className="bench-label" x={BENCH_X.home} y="533" textAnchor="middle">FLBK bench · {subsLeft(state.homeSubsUsed)}</text>
+                <text className="bench-label" x={BENCH_X.away} y="533" textAnchor="middle">DOM bench · {subsLeft(state.awaySubsUsed)}</text>
                 {SIDES.map(side => (
                     <rect key={`area-${side}`} className={`tech-area ${side}`} x={AREA_X[side] - 48} y="521" width="96" height="58" rx="3" />
                 ))}
@@ -1114,6 +1265,15 @@ const Pitch: React.FC<PitchProps> = ({ state }) => {
                     ))}
                 </g>
 
+                {/* Vanishing spray: the arc round the ball and the line the wall has to stay behind */}
+                {foam && (
+                    <g key={foam.id} className={`foam${foamFading ? ' fading' : ''}`} aria-hidden="true">
+                        {foam.puffs.map((p, i) => (
+                            <circle key={i} cx={p.x} cy={p.y} r={p.r} style={{ animationDelay: `${p.at}ms` }} />
+                        ))}
+                    </g>
+                )}
+
                 {/* Players, on the pitch and on the bench. Keyed by name so they glide between spots. */}
                 <g>
                     {dots.map(d => {
@@ -1121,7 +1281,7 @@ const Pitch: React.FC<PitchProps> = ({ state }) => {
                         const emo = ftScene?.emoji[d.key] ?? (f?.emotion && !d.mood ? f.emotion : null);
                         return (
                         <g key={d.key}
-                            className={`player ${d.side}${d.keeper ? ' keeper' : ''}${d.onBall ? ' on-ball' : ''}${d.clash ? ' clash' : ''}${d.up ? ' up' : ''}${d.off ? ' off' : ''}${d.card ? ` card-${d.card}` : ''}${d.mood ? ` ${d.mood}` : ''}${d.wall ? ` wall wall-${d.wall}` : ''}`}
+                            className={`player ${d.side}${d.keeper ? ' keeper' : ''}${d.keeper && showMoods && !inOwnBox(attacksRight(d.side, flipped), d.x, d.y) ? ' out' : ''}${d.onBall ? ' on-ball' : ''}${d.clash ? ' clash' : ''}${d.up ? ' up' : ''}${d.off ? ' off' : ''}${d.card ? ` card-${d.card}` : ''}${d.mood ? ` ${d.mood}` : ''}${d.heading ? ` heading-${d.heading}` : ''}${d.wall ? ` wall wall-${d.wall}` : ''}`}
                             style={{
                                 transform: `translate(${d.x}px, ${d.y}px)`,
                                 // Winners' bench jogs on slowly, one after another
@@ -1152,14 +1312,16 @@ const Pitch: React.FC<PitchProps> = ({ state }) => {
                                 ...((d.mood === 'celebrate' || d.mood === 'mingle') && (d.order ?? 0) >= 11
                                     ? { transition: `transform 3.4s ease-in-out ${0.8 + ((d.order ?? 11) - 11) * 0.35}s` } : {}),
                             }}>
-                            <title>{`${d.number} ${d.name} (${TEAMS[d.side].code}${d.note ? `, ${d.note}` : ''}${emo ? `, ${EMOTION_LABEL[emo]}` : ''})`}</title>
+                            <title>{`${d.number} ${d.name} (${d.pos ? `${d.pos}, ` : ''}${TEAMS[d.side].code}${d.note ? `, ${d.note}` : ''}${emo ? `, ${EMOTION_LABEL[emo]}` : ''})`}</title>
                             <ellipse className="shadow" cx="2" cy="9" rx="10" ry="4" />
                             {/* Inner group so celebration hops don't fight the position transform */}
                             <g className="body" style={d.mood === 'celebrate' ? { animationDelay: `${(d.order ?? 0) >= 11 ? 4.5 + ((d.order ?? 11) - 11) * 0.35 : 1.2 + (d.order ?? 0) * 0.07}s` } : undefined}>
                                 <circle r="10" />
                                 <text>{d.number}</text>
+                                {showMoods && d.pos && <text className={`pos${d.playing ? ' field' : ''}`} y="17">{d.pos}</text>}
+                                {showMoods && names.has(d.key) && <text className="nm" y="18">{names.get(d.key)}</text>}
                                 <rect className="card" x="5" y="-17" width="7" height="10" rx="1" />
-                                {emo && <text className={`emo emo-${emo}`} x="-8" y="-15">{EMOTION_ICON[emo]}</text>}
+                                {emo && <text className={`emo emo-${emo}${d.playing ? '' : ' bench'}`} x={d.playing ? -11 : -8} y={d.playing ? -17 : -14}>{EMOTION_ICON[emo]}</text>}
                             </g>
                         </g>
                         );
@@ -1167,20 +1329,23 @@ const Pitch: React.FC<PitchProps> = ({ state }) => {
                 </g>
 
                 {coaches.map(c => {
+                    const name = coachOf(state.actions, c.side);
                     const icon = c.stance ? COACH_STANCE_ICON[c.stance] : undefined;
                     return (
                         <g key={`coach-${c.side}`} className={`coach ${c.side}${c.stance ? ` ${c.stance}` : ''}${c.cheer ? ' cheer' : ''}${c.leave ? ' leave' : ''}${c.clash ? ' clash' : ''}${coachCard(c.side) === 'yellow' ? ' card-yellow' : ''}`}
                             style={{ transform: `translate(${c.x}px, ${c.y}px)` }}>
-                            <title>{`${TEAMS[c.side].name} coach${c.stance ? `, ${COACH_STANCE_LABEL[c.stance]}` : ''}${showMoods ? ` (stress ${Math.round(moods.coaches[c.side].mood.stress)})` : ''}`}</title>
+                            <title>{`${name ? `${name}, ` : ''}${TEAMS[c.side].name} coach${c.stance ? `, ${COACH_STANCE_LABEL[c.stance]}` : ''}${showMoods ? ` (stress ${Math.round(moods.coaches[c.side].mood.stress)})` : ''}`}</title>
                             <ellipse className="shadow" cx="2" cy="8" rx="9" ry="3.5" />
                             <g className="body">
                                 <circle r="9" />
                                 <text>C</text>
+                                {/* First name only: a full one would run into the bench */}
+                                {showMoods && name && <text className="pos" y="16">{name.split(' ')[0]}</text>}
                                 <rect className="card" x="5" y="-16" width="7" height="10" rx="1" />
-                                {icon && <text className="emo" x="-8" y="-14">{icon}</text>}
+                                {icon && <text className="emo" x="-11" y="-16">{icon}</text>}
                             </g>
                             {c.say && (
-                                <g className="bubble coach-say" transform="translate(0, -22)">
+                                <g className="bubble coach-say" transform="translate(0, -32)">
                                     <rect x={-(c.say.length * 3.3 + 8)} y="-16" width={c.say.length * 6.6 + 16} height="18" rx="9" />
                                     <text y="-7">{c.say}</text>
                                 </g>
@@ -1194,7 +1359,7 @@ const Pitch: React.FC<PitchProps> = ({ state }) => {
                     const w = bubble.text.length * 6.6 + 18;
                     const bx = clamp(bubble.x, w / 2 + 4, W - w / 2 - 4);
                     const below = bubble.y < 60;
-                    const by = below ? bubble.y + 40 : bubble.y - 26;
+                    const by = below ? bubble.y + 40 : bubble.y - 36;
                     return (
                         <g key={outburst?.id} className={`bubble shout-bubble ${bubble.side}`} transform={`translate(${bx}, ${by})`} role="status">
                             <path d={below ? `M${bubble.x - bx - 5} -14 L${bubble.x - bx} -24 L${bubble.x - bx + 5} -14 Z` : `M${bubble.x - bx - 5} 4 L${bubble.x - bx} 12 L${bubble.x - bx + 5} 4 Z`} />
@@ -1235,14 +1400,20 @@ const Pitch: React.FC<PitchProps> = ({ state }) => {
                     <rect className="monitor-screen" x="-11" y="-8" width="22" height="13" rx="1.5" />
                 </g>
 
-                <g className={`ref${varPhase ? ` var-${varPhase}` : ''}`} style={{ transform: `translate(${ref.x}px, ${ref.y}px)`, ...(snap ? { transition: 'none' } : {}) }}>
-                    <title>Referee</title>
+                <g className={`ref${varPhase ? ` var-${varPhase}` : ''}${sprayStep === 'line' ? ' spraying' : ''}`} style={{ transform: `translate(${ref.x}px, ${ref.y}px)`, ...(snap ? { transition: 'none' } : {}) }}>
+                    <title>{sprayStep && sprayStep !== 'clear' ? 'Referee: marking the free kick with vanishing spray' : 'Referee'}</title>
                     {/* Decision: draws the TV rectangle in the air */}
                     {varPhase === 'decision' && <rect className="tv-sign" x="-14" y="-34" width="28" height="18" rx="2" />}
                     {varPhase === 'check' && <circle className="earpiece" cx="9" cy="-7" r="3" />}
                     <ellipse className="shadow" cx="2" cy="8" rx="9" ry="3.5" />
                     <circle r="9" />
                     <text>R</text>
+                    {sprayStep && sprayStep !== 'clear' && (
+                        <g className="spray-can">
+                            <rect x="8" y="-5" width="5" height="10" rx="1.2" />
+                            <rect className="cap" x="9" y="-8" width="3" height="3" />
+                        </g>
+                    )}
                     {ref.card && <rect className={`ref-card ${ref.card}`} x="6" y="-24" width="8" height="12" rx="1" />}
                 </g>
 

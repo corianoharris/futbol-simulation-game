@@ -4,14 +4,17 @@ import type { Side } from './gameUtils';
 /**
  * Formations: each is 11 spots, one per squad slot (0 = keeper, 1–10 outfield), so a player keeps
  * their slot and the formation decides where that slot stands and what job it does.
- * Spots are [depth from own goal 0→1, lane across the pitch 0→1]. Lane .16 is the near flank for
- * slot 1 (right side), .84 the far flank for slot 4, matching the squad order in the roster.
+ * Spots are [depth from own goal 0→1, lane across the pitch 0→1]. Lane 0 is the team's own
+ * right touchline and 1 its left (as they face the goal they're attacking), so slot 1 is the right back
+ * and slot 4 the left back, matching the squad order in utils/squads.
  */
 export type Role = 'GK' | 'FB' | 'WB' | 'CB' | 'DM' | 'CM' | 'AM' | 'W' | 'ST';
+/** Where a player plays, with the flank: what squads list and substitutions are matched on. */
+export type Position = 'GK' | 'RB' | 'CB' | 'LB' | 'DM' | 'CM' | 'AM' | 'RW' | 'LW' | 'ST';
 type Spot = { at: [number, number]; role: Role };
 
 export const FORMATIONS: Record<FormationName, Spot[]> = {
-    // Today's diamond: back four, a holding #6, two shuttlers, a #10 and two strikers
+    // Diamond: back four, a holding #6, two shuttlers, a #10 and two strikers
     '4-1-2-1-2': [
         { at: [.04, .5], role: 'GK' },
         { at: [.22, .16], role: 'FB' }, { at: [.19, .38], role: 'CB' }, { at: [.19, .62], role: 'CB' }, { at: [.22, .84], role: 'FB' },
@@ -62,9 +65,8 @@ export const FORMATIONS: Record<FormationName, Spot[]> = {
 };
 
 export const FORMATION_NAMES = Object.keys(FORMATIONS) as FormationName[];
-export const DEFAULT_FORMATION: FormationName = '4-1-2-1-2';
-/** Shapes a coach goes to when chasing the game, or to protect a lead. */
-export const ATTACKING: FormationName[] = ['4-3-3', '3-4-3'];
+export const DEFAULT_FORMATION: FormationName = '4-3-3';
+/** Shapes a coach goes to to protect a lead. */
 export const DEFENSIVE: FormationName[] = ['5-3-2'];
 
 /** The side's formation right now: the latest tactics entry in the match diary. */
@@ -80,6 +82,23 @@ export const spotOf = (f: FormationName, slot: number): [number, number] =>
     (FORMATIONS[f][slot] ?? FORMATIONS[f][6]).at;
 export const roleOf = (f: FormationName, slot: number | undefined): Role =>
     (FORMATIONS[f][slot ?? 6] ?? FORMATIONS[f][6]).role;
+
+/** The position a slot plays in this shape, flank included. */
+export const positionOf = (f: FormationName, slot: number | undefined): Position => {
+    const role = roleOf(f, slot), right = spotOf(f, slot ?? 6)[1] < 0.5;
+    if (role === 'FB' || role === 'WB') return right ? 'RB' : 'LB';
+    if (role === 'W') return right ? 'RW' : 'LW';
+    return role;
+};
+/** Short name shown under a player: the flank for wide players and pairs (RB, LCB, RCM, LWB, RM…). */
+export const positionLabel = (f: FormationName, slot: number | undefined): string => {
+    const role = roleOf(f, slot), [depth, lane] = spotOf(f, slot ?? 6);
+    const flank = lane < 0.5 ? 'R' : 'L';
+    if (role === 'FB') return `${flank}B`;
+    if (role === 'W') return depth < 0.5 ? `${flank}M` : `${flank}W`; // wide in a midfield four, or up front
+    if (role === 'WB') return `${flank}WB`;
+    return (role === 'CB' || role === 'CM') && lane !== 0.5 ? `${flank}${role}` : role;
+};
 
 /** Defenders stay back for set pieces; full backs and wing-backs make overlapping runs. */
 export const isDefender = (r: Role) => r === 'CB' || r === 'FB' || r === 'WB';

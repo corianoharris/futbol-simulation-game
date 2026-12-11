@@ -1,5 +1,6 @@
 import { GameState, GameDispatchAction } from '../types/game';
 import { keeperRage } from '../utils/emotions';
+import { SQUAD_SIZE } from '../utils/gameUtils';
 
 export const initialState: GameState = {
     homeScore: 0,
@@ -58,7 +59,7 @@ export const gameReducer = (state: GameState, action: GameDispatchAction): GameS
                 ...state,
                 players: action.payload,
                 homeGoalkeeper: action.payload[0] ?? '',
-                awayGoalkeeper: action.payload[26] ?? '',
+                awayGoalkeeper: action.payload[SQUAD_SIZE] ?? '',
             };
         case 'SET_HALFTIME':
             return {
@@ -139,11 +140,12 @@ export const gameReducer = (state: GameState, action: GameDispatchAction): GameS
                 tossChoice: action.payload.choice,
                 homeRightFirst: action.payload.homeRightFirst,
                 ballStyle: action.payload.ballStyle ?? state.ballStyle,
-                // Each coach's starting shape is the first entry in the match diary
+                // Each side's coach and starting shape are the first entry in the match diary
                 actions: action.payload.formations
                     ? (['home', 'away'] as const).map(team => ({
                         id: `start-${team}-${Math.random().toString(36).slice(2, 8)}`, type: 'tactics' as const, team,
                         player: 'coach', minute: 0, formation: action.payload.formations[team], reason: 'start',
+                        coach: action.payload.coaches?.[team],
                     }))
                     : state.actions,
                 preMatch: 'tunnel',
@@ -176,7 +178,7 @@ export const gameReducer = (state: GameState, action: GameDispatchAction): GameS
                 ...state,
                 pendingStoppage: null,
                 stoppageDone: true,
-                queuedStoppage: ruledOut ? pending.varCheck?.restart ?? null : null,
+                queuedStoppage: (ruledOut ? pending.varCheck?.restart : pending.next) ?? null,
                 actions: rage ? [...state.actions, ev, rage] : [...state.actions, ev],
                 recentAction: ev,
                 homeScore: state.homeScore + (scored && ev.team === 'home' ? 1 : 0),
@@ -199,7 +201,7 @@ export const gameReducer = (state: GameState, action: GameDispatchAction): GameS
                 ...initialState,
                 players: state.players,
                 homeGoalkeeper: state.players[0] ?? '',
-                awayGoalkeeper: state.players[26] ?? ''
+                awayGoalkeeper: state.players[SQUAD_SIZE] ?? ''
             };
             // homeSubsUsed / awaySubsUsed intentionally reset to 0 via initialState spread
         default:

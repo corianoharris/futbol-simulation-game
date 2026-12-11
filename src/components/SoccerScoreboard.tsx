@@ -5,7 +5,9 @@ import { gameReducer, initialState } from '@/store/GameReducer';
 import { useGameActions } from '../hooks/useGameActions';
 import { BallStyle, GameActionType, GameState } from '@/types/game';
 import { getMatchStatus, isGoal } from '@/utils/gameUtils';
-import { pickFormation, teamTalk } from '@/utils/emotions';
+import { teamTalk } from '@/utils/emotions';
+import { DEFAULT_FORMATION } from '@/utils/formations';
+import { drawCoaches } from '@/utils/squads';
 import ScoreDisplay from '@/components/ScoreDisplay';
 import GameEvents from '@/components/GameEvents';
 import MatchTimeline from '@/components/MatchTimeline';
@@ -50,6 +52,7 @@ const STOPPAGE_MS: Partial<Record<GameActionType, [number, number]>> = {
     corner: [2400, 1200],
     free_kick: [1500, 1100],
     altercation: [0, 2800],
+    sweep: [0, 1700], // the keeper's dash out of the box
     bench_card: [0, 2400],
     coach_clash: [0, 3000],
     yellow_card: [0, 2000],
@@ -60,8 +63,10 @@ const STOPPAGE_MS: Partial<Record<GameActionType, [number, number]>> = {
     throw_in: [2100, 900],
 };
 const SUB_MS: [number, number] = [1800, 1400];
-/** Free kick within range: time for the wall to line up, then to watch it jump and the ball fly in. */
-const WALL_FK_MS: [number, number] = [3200, 1600];
+/** Header or direct shot from a set piece: follows as soon as the delivery arrives, then time to see the result. */
+const DELIVERY_MS = 950, SET_PIECE_SHOT_MS: [number, number] = [40, 1300];
+/** Free kick within range: time for the wall to line up and the referee to spray the lines (SPRAY_MS in Pitch), then to watch it jump and the ball fly in. */
+const WALL_FK_MS: [number, number] = [5000, 1600];
  /** Goal: celebration, then players line up for the kick-off, in ms. */
 const CELEBRATE_MS = 3800; // ball hits the net, then the GOAL band (delayed 1.3 s in CSS)
 const KICKOFF_MS = 1300;
@@ -87,6 +92,8 @@ const SoccerScoreboard = () => {
     const lastType = lastAction?.type;
     const lastWallKick = !!lastAction && freeKickHasWall(lastAction, state.actions, state.homeRightFirst);
     const lastIsGoal = !!lastAction && isGoal(lastAction);
+    const lastLeadsToShot = !!lastAction?.next?.from;
+    const lastFromSetPiece = !!lastAction?.from;
     const { generateGameAction } = useGameActions(state, dispatch);
     const status = getMatchStatus(state);
 
@@ -140,7 +147,7 @@ const SoccerScoreboard = () => {
     useEffect(() => {
         if (!state.pendingStoppage) return;
         // A free kick within range takes longer: the wall lines up and the box fills before it's taken
-        const ms = freeKickHasWall(state.pendingStoppage, state.actions, state.homeRightFirst) ? WALL_FK_MS[0] : stoppageMs(state.pendingStoppage.type)[0];
+        const ms = state.pendingStoppage.from ? SET_PIECE_SHOT_MS[0] : freeKickHasWall(state.pendingStoppage, state.actions, state.homeRightFirst) ? WALL_FK_MS[0] : stoppageMs(state.pendingStoppage.type)[0];
         const t = setTimeout(() => dispatch({ type: 'COMPLETE_STOPPAGE' }), ms);
         return () => clearTimeout(t);
         // only a new stoppage restarts the timer
@@ -153,9 +160,10 @@ const SoccerScoreboard = () => {
         if (!state.stoppageDone) return;
         const t = lastIsGoal && !state.kickoffSetup
             ? setTimeout(() => dispatch({ type: 'GOAL_KICKOFF' }), CELEBRATE_MS)
-            : setTimeout(() => dispatch({ type: 'PLAY_ON' }), lastIsGoal ? KICKOFF_MS : lastWallKick ? WALL_FK_MS[1] : stoppageMs(lastType)[1]);
+            : setTimeout(() => dispatch({ type: 'PLAY_ON' }), lastIsGoal ? KICKOFF_MS
+                : lastLeadsToShot ? DELIVERY_MS : lastFromSetPiece ? SET_PIECE_SHOT_MS[1] : lastWallKick ? WALL_FK_MS[1] : stoppageMs(lastType)[1]);
         return () => clearTimeout(t);
-    }, [state.stoppageDone, state.kickoffSetup, lastType, lastIsGoal, lastWallKick]);
+    }, [state.stoppageDone, state.kickoffSetup, lastType, lastIsGoal, lastWallKick, lastLeadsToShot, lastFromSetPiece]);
 
     // Half-time break, then the second half starts at 46'
     useEffect(() => {
@@ -199,9 +207,9 @@ const SoccerScoreboard = () => {
     }, [state.isGameOver, state.homeScore, state.awayScore]);
 
     const startWithToss = () => {
-        // Each coach picks a shape to suit their personality
-        const formations = { home: pickFormation(state.players, 'home'), away: pickFormation(state.players, 'away') };
-        dispatch({ type: 'START_TOSS', payload: { ...flipCoin(), formations } });
+        // Both teams start in the same shape; who coaches which team is drawn each match
+        const formations = { home: DEFAULT_FORMATION, away: DEFAULT_FORMATION };
+        dispatch({ type: 'START_TOSS', payload: { ...flipCoin(), formations, coaches: drawCoaches() } });
     };
 
     const restart = () => {
